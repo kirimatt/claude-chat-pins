@@ -1,7 +1,26 @@
 {
   "name": "chat-pins",
-  "version": "0.1.0",
-  "description": "Side pane for Claude Code: chat title, compaction indicator, the whole todo list, every link from the chat pinned on top, and reminders with a chime",
-  "types": "./types/index.d.ts",
-  "license": "MIT"
+  "displayName": "Chat Pins",
+  "version": "0.2.0",
+  "description": "Side pane for Claude Code: the chat's name, context fill, compaction indicator, pinned decisions, every link from the chat, the todo list, the plan file and reminders with a chime",
+  "author": {
+    "name": "Kirimatt",
+    "url": "https://github.com/Kirimatt"
+  },
+  "homepage": "https://github.com/Kirimatt/claude-chat-pins",
+  "repository": "https://github.com/Kirimatt/claude-chat-pins",
+  "license": "MIT",
+  "keywords": [
+    "pane",
+    "pins",
+    "links",
+    "todos",
+    "reminders",
+    "compaction",
+    "context"
+  ],
+  "network": {
+    "hosts": []
+  },
+  "types": "./types/index.d.ts"
 }

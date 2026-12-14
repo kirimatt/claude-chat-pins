@@ -1,5 +1,13 @@
 {
   "name": "claude-chat-pins",
-  "owner": { "name": "Kirimatt" },
-  "plugins": [{ "name": "chat-pins", "source": "./" }]
+  "description": "Chat Pins: a side pane for Claude Code with the chat's name, context fill, pins, links, todos and reminders",
+  "owner": {
+    "name": "Kirimatt"
+  },
+  "plugins": [
+    {
+      "name": "chat-pins",
+      "source": "./"
+    }
+  ]
 }

@@ -56,10 +56,19 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 ## Notes
 
 - The pane opens by itself where the terminal is wide enough for a side pane; otherwise run `/chat-pins`. The row above the prompt is always there.
-- Links are drawn as terminal hyperlinks: click them in terminals that support OSC 8 links (iTerm2, Ghostty, kitty, WezTerm, VS Code). Elsewhere, such as Apple's Terminal, use `/links open N`. A link too long for its column is cut, without its `https://`, and drawn as plain text, not a link: open it with `/chat-pins open N`.
+- Links are drawn as terminal hyperlinks: click them in terminals that support OSC 8 links (iTerm2, Ghostty, kitty, WezTerm, VS Code). Elsewhere, such as Apple's Terminal, use `/links open N`. A link too long for its column is cut, without its scheme, and drawn as plain text, not a link: open it with `/links open N`.
 - The chime plays with `afplay`, so it sounds on macOS only. Elsewhere the reminder still shows.
 - Reminders are kept across sessions by Claude Code's plugin store on your machine. Links and todos are kept with the conversation, so `/resume` brings them back.
-- The mod makes no network requests of its own. Only `/pins short` sends the pins it shortens to Claude, through Claude Code's own API client.
+
+## What it reads, runs and sends
+
+Everything stays on your machine, with one exception you start yourself.
+
+- **Reads** the current conversation through Claude Code: its messages (for links and the first prompt), its todo tool calls, its context usage. It also reads the session's own transcript file, which Claude Code names to the mod, for the name Claude Code gave the session. And it reads the plan file in the project root (`PLAN.md`, `TODO.md` and the like) or the file you name with `/chat-pins plan <path>`.
+- **Keeps** pins, links, todos and the title with the conversation, and reminders in Claude Code's plugin store on your machine. It writes no files.
+- **Runs** one program, only when you ask: `/links open N` hands that link to your system's opener (`open` on macOS, `start` on Windows, `xdg-open` elsewhere).
+- **Sends** nothing over the network itself. The one exception is `/pins short`: it sends the pins being shortened to Claude (Haiku) through Claude Code's own API client, on your account, and the cost shows in `/cost`.
+- **Adds** three tools Claude can call in this chat (`pin`, `remind`, and `todos` where Claude Code has no todo tool of its own) and the commands `/chat-pins`, `/pins` and `/links`. It changes no settings or permissions.
 
 ## Development
 
