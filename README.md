@@ -2,9 +2,9 @@
 
 A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long chat in a side pane:
 
-- **Pinned decisions on top.** Say "pin this" / "закрепи" and Claude pins a one-line decision through the mod's `pin` tool, or pin it yourself with `/chat-pins pin <text>`. Pins are kept with the conversation, and every compaction is told to keep them word for word in its summary.
+- **Pinned decisions on top.** Say "pin this" / "закрепи" and Claude pins a one-line decision through the mod's `pin` tool, or pin it yourself with `/pins add <text>`. Each pin is shown whole, wrapped over as many lines as it takes, while the rows last; then `+N more`. `/pins` moves, edits and removes them, and `/pins short` has Claude shorten the long ones. Pins are kept with the conversation, and every compaction is told to keep them word for word in its summary.
 - **Context fill.** `context ▰▰▰▰▰▰▰▱▱▱ 73%` in the pane head and above the prompt, yellow from 65%, red from 85%, so you see a compaction coming.
-- **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads or the chat is resumed.
+- **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads or the chat is resumed. `/links` prints them all, newest first, and `/links hosts` grouped by host, with the pane's numbers.
 - **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. The title is the name Claude Code gives the session, as `/resume` lists it: yours from `/rename`, else its own. Until there is one, it is the chat's first prompt.
 - **Compaction indicator.** `⟳ compacting…` in the pane, the row above the prompt and the status line while the conversation is being compacted, then `compacted HH:MM`, the time of the last compaction.
 - **The whole todo list.** Every item from Claude Code's own todo tools (`TodoWrite` or the Task tools), with `✓` done, `▶` in progress, `○` pending. Where a session has neither, the mod gives Claude a `todos` tool of its own that writes the same list.
@@ -38,23 +38,28 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 | Command | What it does |
 | --- | --- |
 | `/chat-pins` | Opens the pane |
-| `/chat-pins pin <text>` | Pins a line |
-| `/chat-pins unpin N` | Unpins line N |
-| `/chat-pins open N` | Opens link number N from the pane in your browser |
+| `/pins` | Lists the pins |
+| `/pins add <text>` | Pins a line (also `/chat-pins pin <text>`) |
+| `/pins rm N` | Unpins pin N (also `/chat-pins unpin N`) |
+| `/pins mv N M` | Moves pin N to place M |
+| `/pins edit N <text>` | Rewrites pin N |
+| `/pins short [N]` | Claude (Haiku, on your own account, counted in `/cost`) shortens pin N, or every pin over 60 characters |
+| `/links` | Prints every link, newest first, numbered as in the pane |
+| `/links hosts` | Prints every link grouped by host, hosts with most links first |
+| `/links open N` | Opens link number N in your browser (also `/chat-pins open N`) |
 | `/chat-pins plan` | Says which plan file is shown |
 | `/chat-pins plan <path>` | Shows that file as the plan, relative to the project root or absolute |
 | `/chat-pins plan auto` / `off` | Finds `PLAN.md` / `TODO.md` again, or hides the plan |
-| `/chat-pins links` | Prints every pinned link (the pane shows the newest 15) |
 | `/chat-pins clear` | Unpins all links; they stay unpinned after a reload |
 | `/chat-pins done` | Removes reminders that have already rung |
 
 ## Notes
 
 - The pane opens by itself where the terminal is wide enough for a side pane; otherwise run `/chat-pins`. The row above the prompt is always there.
-- Links are drawn as terminal hyperlinks: click them in terminals that support OSC 8 links (iTerm2, Ghostty, kitty, WezTerm, VS Code). Elsewhere, such as Apple's Terminal, use `/chat-pins open N`. A link too long for its column is cut, without its `https://`, and drawn as plain text, not a link: open it with `/chat-pins open N`.
+- Links are drawn as terminal hyperlinks: click them in terminals that support OSC 8 links (iTerm2, Ghostty, kitty, WezTerm, VS Code). Elsewhere, such as Apple's Terminal, use `/links open N`. A link too long for its column is cut, without its `https://`, and drawn as plain text, not a link: open it with `/chat-pins open N`.
 - The chime plays with `afplay`, so it sounds on macOS only. Elsewhere the reminder still shows.
 - Reminders are kept across sessions by Claude Code's plugin store on your machine. Links and todos are kept with the conversation, so `/resume` brings them back.
-- The mod makes no network requests.
+- The mod makes no network requests of its own. Only `/pins short` sends the pins it shortens to Claude, through Claude Code's own API client.
 
 ## Development
 

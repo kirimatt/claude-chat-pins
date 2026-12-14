@@ -180,7 +180,7 @@ test('after a compaction the title skips the summary and command echoes', async 
 })
 
 test('a title guessed before a compaction outlives it', async ($, on) => {
-  const past = [{ role: 'user', text: 'посмотри нишу браузеров', toolUses: [] }]
+  const past: typeof history = [{ role: 'user', text: 'посмотри нишу браузеров', toolUses: [] }]
   engine(on, past)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
@@ -398,12 +398,73 @@ test('pins: Claude pins through the tool, the person through the command, both o
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
   const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
   const pinnedAt = texts.findIndex(text => /^Pinned/.test(text))
-  expect(texts[pinnedAt]).toContain('2')
+  expect(texts[pinnedAt]).toBe('Pinned · /pins')
   expect(pinnedAt).toBeLessThan(texts.findIndex(text => /^Links/.test(text)))
   expect(texts.some(text => /Repo is public/.test(text))).toBe(true)
   expect(texts.some(text => /Links on top/.test(text))).toBe(true)
   expect(texts.some(text => /UI in English/.test(text))).toBe(false)
   await ui.unmount()
+})
+
+test('pins show whole, wrapped, until the rows run out, then +N more', async ($, on) => {
+  engine(on)
+  on('command.run', () => ({ text: '' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const long = 'Мод chat-pins: публичный репо github.com/kirimatt/claude-chat-pins, лицензия MIT'
+  for (const text of [long, long, long, long]) {
+    await $.command.run({ command: 'pins', args: `add ${text}` } as never)
+  }
+
+  // 120 columns: a pins column of 38, so each pin takes 3 lines; 9 rows high.
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120, scroll: { bodyRows: 9 } } as never })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  const first = texts.findIndex(text => /^ 1 Мод/.test(text))
+  expect(first).toBeGreaterThan(-1)
+  expect(texts).toContain('   github.com/kirimatt/claude-chat-')
+  expect(texts).toContain('   pins, лицензия MIT')
+  expect(texts.join('\n')).toContain('лицензия MIT')
+  expect(texts.some(text => /^ 2 /.test(text))).toBe(true)
+  expect(texts).toContain('+2 more')
+  await ui.unmount()
+
+  // 7 rows: the second pin gets one line, cut, and the rest are counted.
+  const low = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120, scroll: { bodyRows: 7 } } as never })
+  const lows = (await low.findAll({ type: 'Text' })).map(one => one.text)
+  expect(lows.some(text => /^ 2 Мод.*…$/.test(text))).toBe(true)
+  expect(lows).toContain('+2 more')
+  await low.unmount()
+})
+
+test('/pins adds, moves, edits, removes and has Claude shorten', async ($, on) => {
+  engine(on)
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'Repo public, MIT', usage: {} as never, model: 'haiku' } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const run = async (args: string) => (await $.command.run({ command: 'pins', args } as never)).text
+
+  await run('add one')
+  await run('add two')
+  await run('add The repository is public on GitHub and the licence is MIT, as agreed')
+  expect(await run('mv 3 1')).toBe('1. The repository is public on GitHub and the licence is MIT, as agreed\n2. one\n3. two')
+  expect(await run('edit 3 three')).toBe('Pin 3: three')
+  expect(await run('rm 2')).toBe('Unpinned: one')
+  expect(await run('short')).toBe('1. Repo public, MIT\n2. three')
+  expect(await run('short 9')).toBe('No pin 9: there are 2.')
+  expect(await run('')).toContain('/pins: list')
+})
+
+test('/links lists every link newest first, or grouped by host', async ($, on) => {
+  engine(on, [
+    { role: 'assistant', text: 'https://github.com/a/one https://www.example.com/x https://github.com/b/two', toolUses: [] },
+  ])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const run = async (args: string) => (await $.command.run({ command: 'links', args } as never)).text
+
+  expect(await run('')).toBe(
+    '3 links, newest first\n1. https://github.com/b/two\n2. https://www.example.com/x\n3. https://github.com/a/one',
+  )
+  expect(await run('hosts')).toBe(
+    '3 links on 2 hosts\n\ngithub.com (2)\n  1. https://github.com/b/two\n  3. https://github.com/a/one\n\nexample.com (1)\n  2. https://www.example.com/x',
+  )
 })
 
 test('a compaction is told to keep the pins', async ($, on) => {

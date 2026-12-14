@@ -291,6 +291,181 @@ async function addPin(
   return one
 }
 
+// Words into lines of at most `width`; a word longer than a line is broken.
+function wrap(text: string, width: number): string[] {
+  const room = Math.max(1, width)
+  const lines: string[] = []
+  let line = ''
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    let rest = word
+    while (rest.length > room) {
+      if (line !== '') {
+        lines.push(line)
+        line = ''
+      }
+      // Past a slash or a dash when one is in the second half of the line.
+      const soft = Math.max(rest.lastIndexOf('/', room - 1), rest.lastIndexOf('-', room - 1)) + 1
+      const at = soft > room / 2 ? soft : room
+      lines.push(rest.slice(0, at))
+      rest = rest.slice(at)
+    }
+    if (line === '') line = rest
+    else if (line.length + 1 + rest.length <= room) line = `${line} ${rest}`
+    else {
+      lines.push(line)
+      line = rest
+    }
+  }
+  if (line !== '' || lines.length === 0) lines.push(line)
+
+  return lines
+}
+
+const PIN_HELP =
+  '/pins: list · add <text> · rm N · mv N M · edit N <text> · short [N]: Claude shortens pin N, or every long one'
+// A pin past this many characters is long: `short` with no number shortens those.
+const LONG_PIN = 60
+
+async function shorten(
+  $: Pick<CoreEngineInterface, 'model'>,
+  text: string,
+): Promise<string | undefined> {
+  const reply = await $.model.complete({
+    model: 'haiku',
+    maxTokens: 200,
+    system:
+      'You shorten a note pinned in a chat. Keep its meaning, names, numbers and links; ' +
+      'write it in the language it is in; drop filler. Answer with the shortened note alone, one line.',
+    prompt: text,
+  })
+  if (!reply.isAnswered) return undefined
+  const short = oneLine(reply.text.replace(/^["'«]|["'»]$/g, ''), 300)
+
+  return short === '' || short.length >= text.length ? undefined : short
+}
+
+// What `/pins` and the pin words of `/chat-pins` do.
+async function pinCommand(
+  $: Pick<CoreEngineInterface, 'state' | 'clock' | 'model'>,
+  arg: string,
+): Promise<string> {
+  const all = await read($, pins)
+  const numbered = (list: Pin[]) => list.map((one, i) => `${i + 1}. ${one.text}`).join('\n')
+  const at = (n: string | undefined) => all[Number(n) - 1]
+  const none = (n: string | undefined) => `No pin ${n}: there are ${all.length}.`
+  const save = (list: Pin[]) => update($, pins, () => list, { lasts: 'transcript' })
+
+  if (arg === '' || arg === 'list') return all.length === 0 ? `No pins yet.\n${PIN_HELP}` : `${numbered(all)}\n${PIN_HELP}`
+
+  const adding = /^(?:add|pin)\s+(.+)$/s.exec(arg)
+  if (adding) {
+    const text = oneLine(adding[1] ?? '', 300)
+    await addPin($, text, 'user')
+
+    return `Pinned: ${text}`
+  }
+  const removing = /^(?:rm|del|remove|unpin)\s+(\d+)$/.exec(arg)
+  if (removing) {
+    const one = at(removing[1])
+    if (!one) return none(removing[1])
+    await save(all.filter(p => p.id !== one.id))
+
+    return `Unpinned: ${one.text}`
+  }
+  const moving = /^(?:mv|move)\s+(\d+)\s+(\d+)$/.exec(arg)
+  if (moving) {
+    const one = at(moving[1])
+    if (!one) return none(moving[1])
+    const to = Math.min(Math.max(1, Number(moving[2])), all.length)
+    const rest = all.filter(p => p.id !== one.id)
+    rest.splice(to - 1, 0, one)
+    await save(rest)
+
+    return numbered(rest)
+  }
+  const editing = /^edit\s+(\d+)\s+(.+)$/s.exec(arg)
+  if (editing) {
+    const one = at(editing[1])
+    if (!one) return none(editing[1])
+    const text = oneLine(editing[2] ?? '', 300)
+    await save(all.map(p => (p.id === one.id ? { ...p, text } : p)))
+
+    return `Pin ${editing[1]}: ${text}`
+  }
+  const shortening = /^(?:short|shorten)(?:\s+(\d+))?$/.exec(arg)
+  if (shortening) {
+    const asked = shortening[1]
+    if (asked !== undefined && !at(asked)) return none(asked)
+    const chosen = asked !== undefined ? [at(asked)!] : all.filter(one => one.text.length > LONG_PIN)
+    if (chosen.length === 0) return `No pin is longer than ${LONG_PIN} characters.`
+    const shorter = new Map<string, string>()
+    for (const one of chosen) {
+      const short = await shorten($, one.text)
+      if (short !== undefined) shorter.set(one.id, short)
+    }
+    if (shorter.size === 0) return 'Claude found nothing to cut.'
+    // Read again: the list may have changed while Claude wrote.
+    await update($, pins, list => list.map(p => (shorter.has(p.id) ? { ...p, text: shorter.get(p.id)! } : p)), {
+      lasts: 'transcript',
+    })
+
+    return numbered(await read($, pins))
+  }
+
+  return PIN_HELP
+}
+
+const LINKS_HELP = '/links: newest first · hosts: grouped by host · open N: open link N'
+
+function hostOf(url: string): string {
+  const host = /^https?:\/\/([^/?#:]+)/i.exec(url)?.[1] ?? url
+
+  return host.toLowerCase().replace(/^www\./, '')
+}
+
+// What `/links` and the link words of `/chat-pins` do. Numbers are the pane's.
+async function linksCommand(
+  $: Pick<CoreEngineInterface, 'state' | 'session' | 'process'>,
+  arg: string,
+): Promise<string> {
+  const all = [...(await read($, links))].reverse()
+  const opening = /^open\s+(\d+)$/.exec(arg)
+  if (opening) {
+    const one = all[Number(opening[1]) - 1]
+    if (!one) return `No link ${opening[1]}: there are ${all.length}.`
+    const { platform } = await $.session.info()
+    const argv =
+      platform === 'macos'
+        ? ['open', one.url]
+        : platform === 'windows'
+          ? ['cmd', '/c', 'start', '', one.url]
+          : ['xdg-open', one.url]
+    const ran = await $.process.run(argv)
+
+    return ran.exitCode === 0 ? `Opened ${one.url}` : `Could not open ${one.url}`
+  }
+  if (all.length === 0) return 'No links yet.'
+  const width = String(all.length).length
+  const line = (one: PinnedLink, n: number) => `${String(n).padStart(width)}. ${one.url}`
+  if (arg === 'hosts' || arg === 'host') {
+    const groups = new Map<string, { one: PinnedLink; n: number }[]>()
+    all.forEach((one, i) => {
+      const host = hostOf(one.url)
+      groups.set(host, [...(groups.get(host) ?? []), { one, n: i + 1 }])
+    })
+    // Hosts with most links first; a tie keeps the newest link's host first.
+    const ordered = [...groups].sort((a, b) => b[1].length - a[1].length)
+
+    return [
+      `${all.length} links on ${groups.size} hosts`,
+      ...ordered.map(([host, list]) => [`\n${host} (${list.length})`, ...list.map(({ one, n }) => `  ${line(one, n)}`)].join('\n')),
+    ].join('\n')
+  }
+  if (arg !== '') return LINKS_HELP
+
+  return [`${all.length} links, newest first`, ...all.map((one, i) => line(one, i + 1))].join('\n')
+}
+
 type PlanEngine = Pick<CoreEngineInterface, 'state' | 'fs' | 'session'>
 
 // Finds the plan file and reads it again when it changed on disk.
@@ -339,6 +514,16 @@ export const register: Register = on => {
       description:
         'Pane with the chat title, context fill, pins, links, todos, plan and reminders. pin <text> / unpin N; open N: open link N; links: every link; clear: unpin links; done: drop reminders that rang; plan <path|auto|off>',
       argumentHint: '[pin <text>|unpin N|open N|links|clear|done|plan <path|auto|off>]',
+    })
+    await $.command.register({
+      name: 'links',
+      description: 'Every link of this chat, newest first as in the pane; hosts: grouped by host; open N: open link N',
+      argumentHint: '[hosts|open N]',
+    })
+    await $.command.register({
+      name: 'pins',
+      description: 'The pins of this chat: list, add <text>, rm N, mv N M, edit N <text>, short [N] (Claude shortens)',
+      argumentHint: '[add <text>|rm N|mv N M|edit N <text>|short [N]]',
     })
     await $.tool.register({
       name: TOOL,
@@ -559,39 +744,8 @@ export const register: Register = on => {
 
   on('command.run', { command: 'chat-pins' }, async ($, e) => {
     const arg = e.args.trim()
-    const opening = /^open\s+(\d+)$/.exec(arg)
-    if (opening) {
-      const all = [...(await read($, links))].reverse()
-      const one = all[Number(opening[1]) - 1]
-      if (!one) return { text: `No link ${opening[1]}: there are ${all.length}.` }
-
-      const { platform } = await $.session.info()
-      const argv =
-        platform === 'macos'
-          ? ['open', one.url]
-          : platform === 'windows'
-            ? ['cmd', '/c', 'start', '', one.url]
-            : ['xdg-open', one.url]
-      const ran = await $.process.run(argv)
-
-      return { text: ran.exitCode === 0 ? `Opened ${one.url}` : `Could not open ${one.url}` }
-    }
-    const pinArg = /^pin\s+(.+)$/s.exec(arg)
-    if (pinArg) {
-      const text = oneLine(pinArg[1] ?? '', 300)
-      await addPin($, text, 'user')
-
-      return { text: `Pinned: ${text}` }
-    }
-    const unpinArg = /^unpin\s+(\d+)$/.exec(arg)
-    if (unpinArg) {
-      const all = await read($, pins)
-      const one = all[Number(unpinArg[1]) - 1]
-      if (!one) return { text: `No pin ${unpinArg[1]}: there are ${all.length}.` }
-      await update($, pins, list => list.filter(p => p.id !== one.id), { lasts: 'transcript' })
-
-      return { text: `Unpinned: ${one.text}` }
-    }
+    if (/^open\s/.test(arg)) return { text: await linksCommand($, arg) }
+    if (/^(?:pin|unpin)\s/.test(arg)) return { text: await pinCommand($, arg) }
     const planArg = /^plan(?:\s+(.+))?$/.exec(arg)
     if (planArg) {
       const asked = planArg[1]?.trim()
@@ -614,16 +768,7 @@ export const register: Register = on => {
 
       return { text: `Plan: ${shown.path}, ${done}/${shown.items.length} done.` }
     }
-    if (arg === 'links') {
-      const all = await read($, links)
-
-      return {
-        text:
-          all.length === 0
-            ? 'No links yet.'
-            : [...all].reverse().map((one, i) => `${i + 1}. ${one.url}`).join('\n'),
-      }
-    }
+    if (arg === 'links') return { text: await linksCommand($, '') }
     if (arg === 'done') {
       const left = await saveReminders($, all => all.filter(one => one.firedAt === undefined))
 
@@ -642,6 +787,10 @@ export const register: Register = on => {
 
     return { text: 'Pane opened.' }
   })
+
+  on('command.run', { command: 'links' }, async ($, e) => ({ text: await linksCommand($, e.args.trim()) }))
+
+  on('command.run', { command: 'pins' }, async ($, e) => ({ text: await pinCommand($, e.args.trim()) }))
 
   // The row above the prompt depends on whether the pane is seen.
   on('ui.close', async ($, e, next) => {
@@ -906,18 +1055,38 @@ export const register: Register = on => {
 
     // Each section: a header and its rows, most important first. A column
     // gives every section its header and one row, then the rest in order.
-    type Row = { key: string; draw: (columns: number) => unknown }
+    // `height`: the lines a row takes at a width (one if absent); `draw` gets
+    // the lines it may take when fewer.
+    type Row = { key: string; draw: (columns: number, lines?: number) => unknown; height?: (columns: number) => number }
     // `isKept`: the header stays when there are no rows (Todos all done).
     type Section = { header: string; rows: Row[]; empty?: string; isKept?: boolean }
 
+    // A pin is shown whole, on as many lines as it takes, under its number.
+    const PIN_MARK = 3
     const pinRows: Row[] = pinned.map((one, i) => ({
       key: one.id,
-      draw: () => (
-        <Text wrap="truncate-end">
-          <Text dimColor>{`${String(i + 1).padStart(2)} `}</Text>
-          {one.text}
-        </Text>
-      ),
+      height: (columns: number) => wrap(one.text, columns - PIN_MARK).length,
+      draw: (columns: number, lines?: number) => {
+        const all = wrap(one.text, columns - PIN_MARK)
+        const shown = all.slice(0, lines ?? all.length)
+        if (shown.length < all.length) {
+          const end = shown.length - 1
+          const line = shown[end] ?? ''
+          const room = columns - PIN_MARK
+          shown[end] = line.length < room ? `${line}…` : `${line.slice(0, room - 1)}…`
+        }
+
+        return (
+          <Box flexDirection="column">
+            {shown.map((line, n) => (
+              <Text wrap="truncate-end">
+                <Text dimColor>{n === 0 ? `${String(i + 1).padStart(2)} ` : '   '}</Text>
+                {line}
+              </Text>
+            ))}
+          </Box>
+        )
+      },
     }))
     const linkRows: Row[] = [...pinnedLinks].reverse().map((one, i) => ({
       key: one.url,
@@ -928,7 +1097,7 @@ export const register: Register = on => {
         const label = one.url.length <= room ? one.url : cut(one.url.replace(/^https?:\/\/(www\.)?/, ''), room)
 
         // A cut address is no link: a click would open the whole URL from a part
-        // of it. It is opened with `/chat-pins open N`.
+        // of it. It is opened with `/links open N`.
         return (
           <Box>
             <Text dimColor>{mark}</Text>
@@ -986,9 +1155,9 @@ export const register: Register = on => {
     }))
 
     const sections = {
-      pins: { header: `Pinned ${pinned.length}`, rows: pinRows } as Section,
+      pins: { header: 'Pinned · /pins', rows: pinRows } as Section,
       links: {
-        header: `Links ${pinnedLinks.length > 0 ? `${pinnedLinks.length} · /chat-pins open N` : ''}`,
+        header: `Links ${pinnedLinks.length > 0 ? `${pinnedLinks.length} · /links open N` : ''}`,
         rows: linkRows,
         empty: 'none yet',
       } as Section,
@@ -1020,20 +1189,44 @@ export const register: Register = on => {
           left -= 1
         }
       })
-      // Then the rest, in order. A cut section spends its last row on "+N more".
+      // Then the rest, in order, counted in lines.
+      const lines = (row: Row) => Math.max(1, row.height?.(columns) ?? 1)
       shown.forEach((part, i) => {
-        const want = part.rows.length - (take[i] ?? 0)
+        const want = part.rows.reduce((sum, row) => sum + lines(row), 0) - (take[i] ?? 0)
         if (want <= 0 || left <= 0) return
         const extra = Math.min(want, left)
         take[i] = (take[i] ?? 0) + extra
         left -= extra
       })
 
+      // Rows in order while they fit; one that does not is cut at its last line.
+      // A section with rows left spends its last line on "+N more".
+      const lay = (part: Section, budget: number) => {
+        const out: { row: Row; lines?: number }[] = []
+        let used = 0
+        for (let i = 0; i < part.rows.length; i++) {
+          const row = part.rows[i]!
+          const room = budget - used - (i < part.rows.length - 1 ? 1 : 0)
+          if (room <= 0) break
+          const need = lines(row)
+          if (need <= room) {
+            out.push({ row })
+            used += need
+          } else {
+            out.push({ row, lines: room })
+            used += room
+            break
+          }
+        }
+
+        return out
+      }
+
       return (
         <Box flexDirection="column" width={columns}>
           {shown.map((part, i) => {
             const count = take[i] ?? 0
-            const visible = part.rows.slice(0, part.rows.length > count ? Math.max(0, count - 1) : count)
+            const visible = lay(part, count)
             const hidden = part.rows.length - visible.length
 
             return (
@@ -1044,7 +1237,7 @@ export const register: Register = on => {
                 {part.rows.length === 0 && part.empty && count > 0 && (
                   <Text dimColor>{part.empty}</Text>
                 )}
-                {visible.map(row => row.draw(columns) as never)}
+                {visible.map(one => one.row.draw(columns, one.lines) as never)}
                 {hidden > 0 && count > 0 && <Text dimColor>{`+${hidden} more`}</Text>}
               </Box>
             )
