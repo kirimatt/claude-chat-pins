@@ -1,0 +1,34 @@
+export type PinnedLink = { url: string; from: 'user' | 'claude'; at: number }
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+
+export type Todo = { id: string; text: string; active?: string; status: TodoStatus }
+
+export type ChatTitle = { text: string; isGuess: boolean }
+
+export type Reminder = {
+  id: string
+  text: string
+  createdAt: number
+  dueAt?: number
+  firedAt?: number
+}
+
+export type Compaction = {
+  isRunning: boolean
+  trigger?: string
+  startedAt?: number
+  finishedAt?: number
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'chat-pins': {
+      links: Shaped<PinnedLink[]>
+      todos: Shaped<Todo[]>
+      title: Shaped<ChatTitle>
+      compaction: Shaped<Compaction>
+      reminders: Shaped<Reminder[]>
+    }
+  }
+}
