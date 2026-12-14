@@ -19,8 +19,5 @@
     "compaction",
     "context"
   ],
-  "network": {
-    "hosts": []
-  },
   "types": "./types/index.d.ts"
 }
