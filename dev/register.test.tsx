@@ -20,6 +20,7 @@ const NOW = Date.parse('2026-12-15T10:00:00Z')
 // Each hook here stands for the engine beneath the mod.
 let opened: string[] = []
 let fillPercent = 73
+let played: { base64?: string; mime?: string }[] = []
 const files = new Map<string, { text: string; mtimeMs: number }>()
 let history: { role: 'user' | 'assistant'; text: string; toolUses: [] }[] = []
 
@@ -39,7 +40,12 @@ function engine(on: any, past: typeof history = []) {
   on('tool.register', () => ({ value: { tool: 'mcp__chat-pins__remind' } }))
   on('clock.now', () => ({ value: NOW }))
   on('clock.every', () => ({ value: undefined }))
-  on('audio.play', () => ({ value: undefined }))
+  played = []
+  on('audio.play', (_: unknown, e: { clip: { base64?: string; mime?: string } }) => {
+    played.push(e.clip)
+
+    return { value: undefined }
+  })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.notify', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -110,6 +116,12 @@ test('a reminder the model saves is listed and rings at the next start', async (
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const again = await $.ui.mount(PANE)
   expect((await again.find({ type: 'Text', text: /позвонить маме/ }))?.text).toContain('🔔')
+  // The chime is a WAV made in the mod: RIFF, 16-bit mono at 22050 Hz, 0.78 s.
+  expect(played.length).toBe(1)
+  const wav = atob(played[0]?.base64 ?? '')
+  expect(played[0]?.mime).toBe('audio/wav')
+  expect(wav.slice(0, 4) + wav.slice(8, 12)).toBe('RIFFWAVE')
+  expect(wav.length).toBe(44 + Math.round(22_050 * 0.78) * 2)
   await again.unmount()
 })
 

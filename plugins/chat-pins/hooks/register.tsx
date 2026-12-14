@@ -75,7 +75,68 @@ const context = atom({ plugin: 'chat-pins', key: 'context' } as const, {} as Con
 const STORE_KEY = 'reminders'
 const TOOL = 'remind'
 const TODO_TOOL = 'todos'
-const CHIME = { asset: 'sounds/chime.wav' }
+// The reminder chime: three bell notes, made here as a 16-bit PCM WAV so the
+// mod ships no sound file.
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function base64(bytes: Uint8Array): string {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i] ?? 0
+    const b = bytes[i + 1] ?? 0
+    const c = bytes[i + 2] ?? 0
+    out += BASE64[a >> 2]
+    out += BASE64[((a & 3) << 4) | (b >> 4)]
+    out += i + 1 < bytes.length ? BASE64[((b & 15) << 2) | (c >> 6)] : '='
+    out += i + 2 < bytes.length ? BASE64[c & 63] : '='
+  }
+
+  return out
+}
+
+function chimeWav(): string {
+  const rate = 22_050
+  const length = Math.round(rate * 0.78)
+  const notes = [
+    { hz: 1318.51, at: 0 },
+    { hz: 1567.98, at: 0.13 },
+    { hz: 2093.0, at: 0.26 },
+  ]
+  const bytes = new Uint8Array(44 + length * 2)
+  const view = new DataView(bytes.buffer)
+  const text = (at: number, word: string) => {
+    for (let i = 0; i < word.length; i++) view.setUint8(at + i, word.charCodeAt(i))
+  }
+  text(0, 'RIFF')
+  view.setUint32(4, 36 + length * 2, true)
+  text(8, 'WAVE')
+  text(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, rate, true)
+  view.setUint32(28, rate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  text(36, 'data')
+  view.setUint32(40, length * 2, true)
+  for (let n = 0; n < length; n++) {
+    const t = n / rate
+    let sample = 0
+    for (const note of notes) {
+      const since = t - note.at
+      if (since < 0) continue
+      const fade = Math.exp(-since * 6) * Math.min(1, since * 400)
+      sample += fade * (Math.sin(2 * Math.PI * note.hz * since) + 0.3 * Math.sin(4 * Math.PI * note.hz * since))
+    }
+    view.setInt16(44 + n * 2, Math.max(-1, Math.min(1, sample * 0.3)) * 32_767, true)
+  }
+
+  return base64(bytes)
+}
+
+let chime: { base64: string; mime: string } | undefined
+const CHIME = () => (chime ??= { base64: chimeWav(), mime: 'audio/wav' })
 
 type Engine = Pick<CoreEngineInterface, 'state' | 'store'>
 
@@ -466,10 +527,9 @@ async function linksCommand(
   return [`${all.length} links, newest first`, ...all.map((one, i) => line(one, i + 1))].join('\n')
 }
 
-type PlanEngine = Pick<CoreEngineInterface, 'state' | 'fs' | 'session'>
 
 // Finds the plan file and reads it again when it changed on disk.
-async function refreshPlan($: PlanEngine): Promise<void> {
+async function refreshPlan($: Pick<CoreEngineInterface, 'state' | 'fs' | 'session'>): Promise<void> {
   const chosen = await read($, planPath)
   const now = await read($, plan)
   if (chosen === 'off') {
@@ -482,8 +542,13 @@ async function refreshPlan($: PlanEngine): Promise<void> {
   const candidates =
     chosen !== '' ? [isAbsolute(chosen) ? chosen : `${root}/${chosen}`] : PLAN_NAMES.map(name => `${root}/${name}`)
   for (const path of candidates) {
-    const stat = await $.fs.stat(path).catch(() => null)
-    if (!stat || stat.kind !== 'file') continue
+    let stat
+    try {
+      stat = await $.fs.stat(path)
+    } catch {
+      continue
+    }
+    if (stat.kind !== 'file') continue
     if (now.path === path && now.mtimeMs === stat.mtimeMs) return
 
     const text = await $.fs.read(path)
@@ -645,7 +710,7 @@ export const register: Register = on => {
     const list = await saveReminders($, all => all)
     const due = list.filter(one => one.dueAt === undefined || one.dueAt <= now)
     if (due.length > 0) {
-      void $.audio.play(CHIME).catch(() => undefined)
+      void $.audio.play(CHIME()).catch(() => undefined)
       $.ui.toast(`🔔 ${due.map(one => one.text).join(' · ')}`)
       await saveReminders($, all =>
         all.map(one => (due.some(d => d.id === one.id) ? { ...one, firedAt: now } : one)),
@@ -657,7 +722,7 @@ export const register: Register = on => {
         one => one.dueAt !== undefined && one.dueAt <= at && one.firedAt === undefined,
       )
       if (fresh.length === 0) return
-      void $.audio.play(CHIME).catch(() => undefined)
+      void $.audio.play(CHIME()).catch(() => undefined)
       for (const one of fresh) {
         void $.ui.notify(`🔔 ${one.text}`, { title: 'Reminder' })
       }

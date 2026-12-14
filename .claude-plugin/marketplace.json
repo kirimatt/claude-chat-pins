@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "chat-pins",
-      "source": "./"
+      "source": "./plugins/chat-pins"
     }
   ]
 }
