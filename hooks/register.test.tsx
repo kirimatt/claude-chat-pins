@@ -19,12 +19,14 @@ const NOW = Date.parse('2026-12-15T10:00:00Z')
 
 // Each hook here stands for the engine beneath the mod.
 let opened: string[] = []
+let fillPercent = 73
 const files = new Map<string, { text: string; mtimeMs: number }>()
 let history: { role: 'user' | 'assistant'; text: string; toolUses: [] }[] = []
 
 function engine(on: any, past: typeof history = []) {
   history = past
   opened = []
+  fillPercent = 73
   files.clear()
   const store = new Map<string, unknown>()
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
@@ -44,6 +46,9 @@ function engine(on: any, past: typeof history = []) {
   on('session.messages', () => ({ value: history }))
   on('tool.list', () => ({ value: [] }))
   on('session.root', () => ({ value: '/proj' }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { tokens: 146_000, window: 200_000, percent: fillPercent }, rateLimits: [] },
+  }))
   on('fs.stat', (_: unknown, e: { path: string }) => {
     const file = files.get(e.path)
     if (!file) throw new Error(`ENOENT: ${e.path}`)
@@ -292,4 +297,60 @@ test('/chat-pins plan <path> picks the file, and a change to it shows', async ($
 
   const off = await $.command.run({ command: 'chat-pins', args: 'plan off' } as never)
   expect(JSON.stringify(off)).toContain('Plan hidden')
+})
+
+test('pins: Claude pins through the tool, the person through the command, both on top', async ($, on) => {
+  engine(on)
+  on('command.run', () => ({ text: '' }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const saved = await $.tool.run({ tool: 'mcp__chat-pins__pin', text: 'Repo is public' } as never)
+  expect(saved.deny).toBeUndefined()
+  await $.command.run({ command: 'chat-pins', args: 'pin UI in English' } as never)
+  await $.command.run({ command: 'chat-pins', args: 'pin Links on top' } as never)
+  await $.command.run({ command: 'chat-pins', args: 'unpin 2' } as never)
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  const pinnedAt = texts.findIndex(text => /^Pinned/.test(text))
+  expect(texts[pinnedAt]).toContain('2')
+  expect(pinnedAt).toBeLessThan(texts.findIndex(text => /^Links/.test(text)))
+  expect(texts.some(text => /Repo is public/.test(text))).toBe(true)
+  expect(texts.some(text => /Links on top/.test(text))).toBe(true)
+  expect(texts.some(text => /UI in English/.test(text))).toBe(false)
+  await ui.unmount()
+})
+
+test('a compaction is told to keep the pins', async ($, on) => {
+  engine(on)
+  let told: string | undefined
+  on('session.compact', (_: unknown, e: { instructions?: string }) => {
+    told = e.instructions
+
+    return { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
+  })
+  on('ui.status', () => ({ value: undefined }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.run({ tool: 'mcp__chat-pins__pin', text: 'Repo is public' } as never)
+  await $.session.compact({
+    trigger: 'manual',
+    instructions: 'focus on the mod',
+    messages: [{ role: 'user', text: 'a long chat', toolUses: [] }],
+  } as never)
+
+  expect(told).toContain('focus on the mod')
+  expect(told).toContain('- Repo is public')
+})
+
+test('the head shows how full the context is', async ($, on) => {
+  engine(on)
+  fillPercent = 91
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  const meter = await ui.find({ type: 'Text', text: /context/ })
+  expect(meter?.text).toContain('91%')
+  expect(meter?.text).toContain('▰▰▰▰▰▰▰▰▰▱')
+  await ui.unmount()
 })

@@ -1,7 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, Register } from 'claude-code'
 
-import type { ChatTitle, Compaction, PinnedLink, Plan, PlanItem, Reminder, Todo, TodoStatus } from '../types'
+import type {
+  ChatTitle,
+  Compaction,
+  ContextFill,
+  Pin,
+  PinnedLink,
+  Plan,
+  PlanItem,
+  Reminder,
+  Todo,
+  TodoStatus,
+} from '../types'
 
 const PANE = 'chat-pins'
 const PANE_TITLE = 'Chat'
@@ -52,6 +63,14 @@ const PLAN_SHOWN = 10
 const CHECKBOX = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX~\/-])\]\s+(.+?)\s*$/
 const MARKED = /^\s*(?:[-*+]\s+)?(✅|✔️|✔|✓|☑️|☑|☐|⬜|🔲|🔄|⏳)\s+(.+?)\s*$/u
 const HEADING = /^#{1,6}\s+(.+?)\s*#*\s*$/
+
+// What the person or Claude pinned in this chat: decisions, agreements, facts.
+const pins = atom({ plugin: 'chat-pins', key: 'pins' } as const, [] as Pin[], { shape: 'pins-1' })
+const PIN_TOOL = 'pin'
+// How full the context window is, as the status line has it.
+const context = atom({ plugin: 'chat-pins', key: 'context' } as const, {} as ContextFill, {
+  shape: 'context-1',
+})
 
 const STORE_KEY = 'reminders'
 const TOOL = 'remind'
@@ -186,6 +205,42 @@ async function pin($: Engine, found: PinnedLink[]): Promise<void> {
   )
 }
 
+async function refreshContext($: Pick<CoreEngineInterface, 'state' | 'session'>): Promise<void> {
+  const usage = await $.session.usage()
+  const fill: ContextFill = {
+    percent: usage.context.percent,
+    tokens: usage.context.tokens,
+    window: usage.context.window,
+  }
+  await update($, context, now =>
+    now.percent === fill.percent && now.tokens === fill.tokens && now.window === fill.window
+      ? now
+      : fill,
+  )
+}
+
+function bar(percent: number, cells: number): string {
+  const full = Math.round((Math.min(100, Math.max(0, percent)) / 100) * cells)
+
+  return '▰'.repeat(full) + '▱'.repeat(cells - full)
+}
+
+function fillColor(percent: number): 'red' | 'yellow' | undefined {
+  return percent >= 85 ? 'red' : percent >= 65 ? 'yellow' : undefined
+}
+
+async function addPin(
+  $: Pick<CoreEngineInterface, 'state' | 'clock'>,
+  text: string,
+  by: Pin['by'],
+): Promise<Pin> {
+  const at = await $.clock.now()
+  const one: Pin = { id: `${at}-${Math.floor(Math.random() * 1e6)}`, text, by, at }
+  await update($, pins, list => [...list, one], { lasts: 'transcript' })
+
+  return one
+}
+
 type PlanEngine = Pick<CoreEngineInterface, 'state' | 'fs' | 'session'>
 
 // Finds the plan file and reads it again when it changed on disk.
@@ -220,8 +275,8 @@ export const register: Register = on => {
     await $.command.register({
       name: 'chat-pins',
       description:
-        'Pane with the chat title, compaction, todos, plan, links and reminders. open N: open link N; links: every link; clear: unpin links; done: drop reminders that rang; plan <path|auto|off>: which plan file to show',
-      argumentHint: '[open N|links|clear|done|plan <path|auto|off>]',
+        'Pane with the chat title, context fill, pins, links, todos, plan and reminders. pin <text> / unpin N; open N: open link N; links: every link; clear: unpin links; done: drop reminders that rang; plan <path|auto|off>',
+      argumentHint: '[pin <text>|unpin N|open N|links|clear|done|plan <path|auto|off>]',
     })
     await $.tool.register({
       name: TOOL,
@@ -245,6 +300,23 @@ export const register: Register = on => {
         required: ['text'],
       },
     })
+    await $.tool.register({
+      name: PIN_TOOL,
+      title: 'Pin',
+      isDeferred: false,
+      description:
+        'Pins a short line to the top of the chat-pins pane: a decision, an agreement or a fact ' +
+        'the person wants kept in sight in this chat. It survives compaction. ' +
+        'Write one line, in the language of the chat, as the decision itself ("Repo is public").',
+      whenToUse:
+        'The person asks to pin or keep something in sight ("закрепи", "запиши как решение", "pin this").',
+      inputSchema: {
+        type: 'object',
+        properties: { text: { type: 'string', description: 'The line to pin, short.' } },
+        required: ['text'],
+      },
+    })
+
     // Sessions without TodoWrite or the Task tools get the mod's own list.
     const builtIn = (await $.tool.list()).some(
       tool => tool.name === 'TodoWrite' || tool.name === 'TaskCreate',
@@ -306,6 +378,8 @@ export const register: Register = on => {
 
     await refreshPlan($).catch(() => undefined)
     $.clock.every(5_000, () => refreshPlan($).catch(() => undefined))
+    await refreshContext($).catch(() => undefined)
+    $.clock.every(15_000, () => refreshContext($).catch(() => undefined))
 
     // Due reminders ring at start; the rest wait for their time.
     const now = await $.clock.now()
@@ -363,6 +437,25 @@ export const register: Register = on => {
     }
   })
 
+  on('tool.run', { tool: /^mcp__chat-pins__pin$/ }, async ($, e) => {
+    const input = e as unknown as { text?: unknown }
+    const text = typeof input.text === 'string' ? oneLine(input.text, 300) : ''
+    if (text === '') return { deny: 'text is empty' }
+
+    await addPin($, text, 'claude')
+    const count = (await read($, pins)).length
+
+    return { result: `Pinned. ${count} pinned in this chat.` }
+  })
+
+  // The context fill after each answer of the main conversation.
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    if (e.agentId === undefined) await refreshContext($).catch(() => undefined)
+
+    return done
+  })
+
   on('tool.run', { tool: /^mcp__chat-pins__todos$/ }, async ($, e) => {
     const input = e as unknown as { todos?: unknown }
     if (!Array.isArray(input.todos)) return { deny: 'todos must be a list' }
@@ -405,6 +498,22 @@ export const register: Register = on => {
       const ran = await $.process.run(argv)
 
       return { text: ran.exitCode === 0 ? `Opened ${one.url}` : `Could not open ${one.url}` }
+    }
+    const pinArg = /^pin\s+(.+)$/s.exec(arg)
+    if (pinArg) {
+      const text = oneLine(pinArg[1] ?? '', 300)
+      await addPin($, text, 'user')
+
+      return { text: `Pinned: ${text}` }
+    }
+    const unpinArg = /^unpin\s+(\d+)$/.exec(arg)
+    if (unpinArg) {
+      const all = await read($, pins)
+      const one = all[Number(unpinArg[1]) - 1]
+      if (!one) return { text: `No pin ${unpinArg[1]}: there are ${all.length}.` }
+      await update($, pins, list => list.filter(p => p.id !== one.id), { lasts: 'transcript' })
+
+      return { text: `Unpinned: ${one.text}` }
     }
     const planArg = /^plan(?:\s+(.+))?$/.exec(arg)
     if (planArg) {
@@ -500,12 +609,24 @@ export const register: Register = on => {
     const label = e.trigger === 'precompute' ? 'summary in the background…' : 'summarizing…'
     await update($, compaction, now => ({ ...now, isRunning: true, trigger: e.trigger }))
     $.ui.status(`⟳ ${label}`)
+    const pinned = await read($, pins)
+    const keep =
+      pinned.length === 0
+        ? e.instructions
+        : [
+            e.instructions,
+            'The person pinned these in this chat; keep each one, word for word, in the summary:',
+            ...pinned.map(one => `- ${one.text}`),
+          ]
+            .filter(Boolean)
+            .join('\n')
     try {
-      return await next(e)
+      return await next(keep === undefined ? e : { ...e, instructions: keep })
     } finally {
       const at = await $.clock.now()
       await update($, compaction, now => ({ ...now, isRunning: false, finishedAt: at }))
       $.ui.status(undefined)
+      await refreshContext($).catch(() => undefined)
     }
   })
 
@@ -621,6 +742,7 @@ export const register: Register = on => {
     const name = await read($, title)
     const job = await read($, compaction)
     const list = await read($, todos)
+    const fill = await read($, context)
     if (name.text === '' && !job.isRunning && list.length === 0) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
@@ -632,6 +754,11 @@ export const register: Register = on => {
         <Text wrap="truncate">
           <Text bold>{name.text === '' ? 'Untitled chat' : name.text}</Text>
           {job.isRunning && <Text color="yellow">{'  ⟳ summarizing…'}</Text>}
+          {!job.isRunning && fill.percent !== undefined && (
+            <Text color={fillColor(fill.percent)} dimColor={fillColor(fill.percent) === undefined}>
+              {`  context ${fill.percent}%`}
+            </Text>
+          )}
           {list.length > 0 && (
             <Text dimColor>
               {`  ☐ ${done}/${list.length}`}
@@ -653,6 +780,8 @@ export const register: Register = on => {
     const pinned = await read($, links)
     const notes = await read($, reminders)
     const planned = await read($, plan)
+    const pinned_ = await read($, pins)
+    const fill = await read($, context)
     const done = list.filter(one => one.status === 'completed').length
 
     // Side by side: links take half the width, todos and reminders the rest.
@@ -671,10 +800,29 @@ export const register: Register = on => {
             {job.trigger === 'precompute' ? '⟳ summary in the background…' : '⟳ summarizing…'}
           </Text>
         ) : (
-          job.finishedAt !== undefined && (
-            <Text dimColor>last summary at {clock(job.finishedAt)}</Text>
-          )
+          <Text>
+            {job.finishedAt !== undefined && (
+              <Text dimColor>{`summary at ${clock(job.finishedAt)}  `}</Text>
+            )}
+            {fill.percent !== undefined && (
+              <Text color={fillColor(fill.percent)} dimColor={fillColor(fill.percent) === undefined}>
+                {`context ${bar(fill.percent, 10)} ${fill.percent}%`}
+              </Text>
+            )}
+          </Text>
         )}
+      </Box>
+    )
+
+    const pinSection = pinned_.length > 0 && (
+      <Box flexDirection="column">
+        <Text bold>Pinned {pinned_.length}</Text>
+        {pinned_.map((one, i) => (
+          <Text wrap="wrap">
+            <Text dimColor>{`${String(i + 1).padStart(2)} `}</Text>
+            {one.text}
+          </Text>
+        ))}
       </Box>
     )
 
@@ -780,6 +928,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" rowGap={1}>
           {head}
+          {pinSection}
           <Box flexDirection="row" columnGap={4}>
             {linkSection}
             <Box flexDirection="column" width={restColumns} rowGap={1}>
@@ -795,6 +944,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" rowGap={1}>
         {head}
+        {pinSection}
         {linkSection}
         {reminderSection}
         {todoSection}

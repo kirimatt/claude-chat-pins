@@ -2,6 +2,8 @@
 
 A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long chat in a side pane:
 
+- **Pinned decisions on top.** Say "pin this" / "закрепи" and Claude pins a one-line decision through the mod's `pin` tool, or pin it yourself with `/chat-pins pin <text>`. Pins are kept with the conversation, and every compaction is told to keep them word for word in its summary.
+- **Context fill.** `context ▰▰▰▰▰▰▰▱▱▱ 73%` in the pane head and above the prompt, yellow from 65%, red from 85%, so you see a compaction coming.
 - **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads or the chat is resumed.
 - **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. Until Claude Code names the chat, the title is its first prompt.
 - **Compaction indicator.** `⟳ summarizing…` in the pane, the row above the prompt and the status line while the conversation is being summarized, then the time of the last summary.
@@ -36,6 +38,8 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 | Command | What it does |
 | --- | --- |
 | `/chat-pins` | Opens the pane |
+| `/chat-pins pin <text>` | Pins a line |
+| `/chat-pins unpin N` | Unpins line N |
 | `/chat-pins open N` | Opens link number N from the pane in your browser |
 | `/chat-pins plan` | Says which plan file is shown |
 | `/chat-pins plan <path>` | Shows that file as the plan, relative to the project root or absolute |

@@ -14,6 +14,10 @@ export type Plan = {
   items: PlanItem[]
 }
 
+export type Pin = { id: string; text: string; by: 'user' | 'claude'; at: number }
+
+export type ContextFill = { percent?: number; tokens?: number; window?: number }
+
 export type ChatTitle = { text: string; isGuess: boolean }
 
 export type Reminder = {
@@ -42,6 +46,8 @@ declare module 'claude-code' {
       cleared: Shaped<string[]>
       planPath: Shaped<string>
       plan: Shaped<Plan>
+      pins: Shaped<Pin[]>
+      context: Shaped<ContextFill>
     }
   }
 }
