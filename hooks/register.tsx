@@ -7,6 +7,7 @@ const PANE = 'chat-pins'
 const PANE_TITLE = 'Chat'
 const MAX_LINKS = 200
 const SHOWN_LINKS = 15
+const TITLE_MAX = 500
 // From this width up the pane lays its sections out side by side.
 const WIDE = 90
 
@@ -176,7 +177,7 @@ export const register: Register = on => {
       const first = past.find(one => one.role === 'user' && (one.text ?? '').trim() !== '')
       if (first) {
         await update($, title, now =>
-          now.isGuess ? { text: oneLine(first.text ?? '', 80), isGuess: true } : now,
+          now.isGuess ? { text: oneLine(first.text ?? '', TITLE_MAX), isGuess: true } : now,
         )
       }
     }
@@ -268,6 +269,21 @@ export const register: Register = on => {
     return { text: 'Pane opened.' }
   })
 
+  // The row above the prompt depends on whether the pane is seen.
+  on('ui.close', async ($, e, next) => {
+    const closed = await next(e)
+    if (e.id === PANE) $.ui.invalidate('ui.render')
+
+    return closed
+  })
+
+  on('ui.open', async ($, e, next) => {
+    const opened = await next(e)
+    if (e.id === PANE) $.ui.invalidate('ui.render')
+
+    return opened
+  })
+
   // The chat title: the engine's when it has one, else the first prompt.
   on('classic.SessionStart', async ($, e, next) => {
     const named = e.session_title?.trim()
@@ -282,7 +298,7 @@ export const register: Register = on => {
       await update($, title, () => ({ text: named, isGuess: false }))
     } else if (e.prompt.trim() !== '') {
       await update($, title, now =>
-        now.text === '' ? { text: oneLine(e.prompt, 80), isGuess: true } : now,
+        now.text === '' ? { text: oneLine(e.prompt, TITLE_MAX), isGuess: true } : now,
       )
     }
 
@@ -410,6 +426,10 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
 
+    // The pane shows all of this; the row stands in only while it is not seen.
+    const panes = await $.ui.panes()
+    if (panes.some(pane => pane.id === PANE && pane.isShown && pane.isPlaced)) return next(e)
+
     const name = await read($, title)
     const job = await read($, compaction)
     const list = await read($, todos)
@@ -451,12 +471,11 @@ export const register: Register = on => {
     const restColumns = isWide ? width - linkColumns - 4 : width
 
     const head = (
-      <Box flexDirection={isWide ? 'row' : 'column'} justifyContent="space-between" columnGap={2}>
-        <Box flexDirection="column" flexShrink={1}>
-          <Text bold wrap="wrap">
+      <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text bold wrap="truncate-end">
             {name.text === '' ? 'Untitled chat' : name.text}
           </Text>
-          {name.isGuess && name.text !== '' && <Text dimColor>(from the first prompt)</Text>}
         </Box>
         {job.isRunning ? (
           <Text color="yellow">

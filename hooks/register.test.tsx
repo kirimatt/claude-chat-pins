@@ -143,3 +143,31 @@ test('cleared links stay unpinned after a reload', async ($, on) => {
   expect(await ui.findAll({ type: 'Link' })).toEqual([])
   await ui.unmount()
 })
+
+const BAND = {
+  plugin: 'chat-pins',
+  component: 'AbovePrompt',
+  surface: 'terminal',
+  props: { hasSurvey: false },
+} as const
+
+test('the row above the prompt shows the title only while the pane is not seen', async ($, on) => {
+  engine(on, [{ role: 'user', text: 'посмотри нишу браузеров', toolUses: [] }])
+  let isShown = true
+  on('ui.panes', () => ({
+    value: [{ id: 'chat-pins', title: 'Chat', isShown, isFocused: false, isPlaced: isShown }],
+  }))
+  // Beneath the mod the engine draws nothing of its own in the row.
+  on('ui.render', ($: any, e: any) => $.ui.resolve(e).Box({}))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const seen = await $.ui.mount(BAND as never)
+  expect(await seen.find({ type: 'Text', text: /посмотри нишу/ })).toBeUndefined()
+  await seen.unmount()
+
+  isShown = false
+  const hidden = await $.ui.mount(BAND as never)
+  expect((await hidden.find({ type: 'Text', text: /посмотри нишу/ }))?.text).toContain('посмотри нишу')
+  await hidden.unmount()
+})
