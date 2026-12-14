@@ -59,6 +59,7 @@ function engine(on: any, past: typeof history = []) {
     const file = files.get(e.path)
     if (!file) throw new Error(`ENOENT: ${e.path}`)
     const from = e.offset ?? 0
+    if ((e.length ?? file.text.length - from) > 4 * 1024 * 1024) throw new Error('read over 4 MiB')
 
     return { value: file.text.slice(from, e.length === undefined ? undefined : from + e.length) }
   })
@@ -215,6 +216,21 @@ test('the title is the name Claude Code gives the session, /rename first', async
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
   expect((await ui.find({ type: 'Text', text: /chat-pins mod/ }))?.text).toBe('chat-pins mod')
+  await ui.unmount()
+})
+
+test('the session name is found in a transcript too big for one read', async ($, on) => {
+  engine(on, [{ role: 'user', text: 'посмотри нишу браузеров', toolUses: [] }])
+  const filler = JSON.stringify({ type: 'user', message: { content: 'x'.repeat(1000) } })
+  const lines = Array.from({ length: 3000 }, () => filler)
+  lines.splice(1500, 0, JSON.stringify({ type: 'custom-title', customTitle: 'Renamed', sessionId: 's' }))
+  lines.push(JSON.stringify({ type: 'ai-title', aiTitle: 'Ниша своего браузера и конкуренты', sessionId: 's' }))
+  files.set('/t.jsonl', { text: lines.join('\n') + '\n', mtimeMs: 1 })
+  files.set('/t.jsonl', { text: files.get('/t.jsonl')!.text.repeat(2), mtimeMs: 1 })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  expect((await ui.find({ type: 'Text', text: /Renamed/ }))?.text).toBe('Renamed')
   await ui.unmount()
 })
 

@@ -210,29 +210,39 @@ async function pin($: Engine, found: PinnedLink[]): Promise<void> {
 // transcript, from where the last read stopped, a little before to catch a line
 // cut at the edge.
 const OVERLAP = 4096
-const seen = { path: '', scanned: 0, custom: '', ai: '' }
+const CHUNK = 1 << 20
+const seen = { path: '', scanned: 0, custom: '', ai: '', isBusy: false }
 
 async function refreshName($: Pick<CoreEngineInterface, 'state' | 'session' | 'fs'>): Promise<void> {
   const { transcriptPath } = await $.session.info()
   if (!transcriptPath) return
   if (seen.path !== transcriptPath) Object.assign(seen, { path: transcriptPath, scanned: 0, custom: '', ai: '' })
 
-  const { size } = await $.fs.stat(transcriptPath)
-  if (size === seen.scanned) return
-  const from = size < seen.scanned ? 0 : Math.max(0, seen.scanned - OVERLAP)
-  const text = await $.fs.read(transcriptPath, { offset: from, length: size - from })
-  seen.scanned = size
-
-  for (const line of String(text).split('\n')) {
-    if (!line.includes('-title"')) continue
-    let entry: { type?: unknown; customTitle?: unknown; aiTitle?: unknown }
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      continue
+  if (seen.isBusy) return
+  seen.isBusy = true
+  try {
+    const { size } = await $.fs.stat(transcriptPath)
+    if (size < seen.scanned) Object.assign(seen, { scanned: 0, custom: '', ai: '' })
+    // A read gives at most 4 MiB: go through what is new a part at a time.
+    while (seen.scanned < size) {
+      const from = Math.max(0, seen.scanned - OVERLAP)
+      const length = Math.min(CHUNK, size - from)
+      const text = await $.fs.read(transcriptPath, { offset: from, length })
+      seen.scanned = from + length
+      for (const line of String(text).split('\n')) {
+        if (!line.includes('-title"')) continue
+        let entry: { type?: unknown; customTitle?: unknown; aiTitle?: unknown }
+        try {
+          entry = JSON.parse(line)
+        } catch {
+          continue
+        }
+        if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') seen.custom = entry.customTitle
+        if (entry.type === 'ai-title' && typeof entry.aiTitle === 'string') seen.ai = entry.aiTitle
+      }
     }
-    if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') seen.custom = entry.customTitle
-    if (entry.type === 'ai-title' && typeof entry.aiTitle === 'string') seen.ai = entry.aiTitle
+  } finally {
+    seen.isBusy = false
   }
 
   const name = oneLine(seen.custom || seen.ai, TITLE_MAX)
