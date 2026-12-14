@@ -18,7 +18,10 @@ const PANE = {
 const NOW = Date.parse('2026-12-15T10:00:00Z')
 
 // Each hook here stands for the engine beneath the mod.
-function engine(on: any) {
+let history: { role: 'user' | 'assistant'; text: string; toolUses: [] }[] = []
+
+function engine(on: any, past: typeof history = []) {
+  history = past
   const store = new Map<string, unknown>()
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
@@ -34,7 +37,7 @@ function engine(on: any) {
   on('ui.toast', () => ({ value: undefined }))
   on('ui.notify', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('session.messages', () => ({ value: [] }))
+  on('session.messages', () => ({ value: history }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
 }
 
@@ -53,7 +56,7 @@ test('the pane shows the todo list TodoWrite wrote', async ($, on) => {
   })
 
   const ui = await $.ui.mount(PANE)
-  expect((await ui.find({ type: 'Text', text: /Задачи/ }))?.text).toContain('1/3')
+  expect((await ui.find({ type: 'Text', text: /Todos/ }))?.text).toContain('1/3')
   expect((await ui.find({ type: 'Text', text: /Проверяю мод/ }))?.text).toContain('▶')
   expect((await ui.find({ type: 'Text', text: /Показать/ }))?.text).toContain('○')
   await ui.unmount()
@@ -97,13 +100,46 @@ test('links are pinned at the top of the pane, newest first', async ($, on) => {
 
   const ui = await $.ui.mount(PANE)
   const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
-  const linksAt = texts.findIndex(text => /Ссылки/.test(text))
-  const todosAt = texts.findIndex(text => /Задачи/.test(text))
+  const linksAt = texts.findIndex(text => /Links/.test(text))
+  const todosAt = texts.findIndex(text => /Todos/.test(text))
   expect(linksAt).toBeGreaterThan(-1)
   expect(linksAt).toBeLessThan(todosAt)
   expect(texts[linksAt]).toContain('2')
 
   const hrefs = (await ui.findAll({ type: 'Link' })).map(one => one.props.href)
   expect(hrefs).toEqual(['https://new.example.com/b', 'https://old.example.com/a'])
+  await ui.unmount()
+})
+
+test('a chat under way: its links are pinned and it is named after its first prompt', async ($, on) => {
+  engine(on, [
+    { role: 'user', text: 'посмотри нишу браузеров', toolUses: [] },
+    { role: 'assistant', text: 'Sources: [a](https://brave.com/leo/) and https://ladybird.org/posts/alpha/.', toolUses: [] },
+    { role: 'user', text: 'ок, доделывай https://github.com/x/y', toolUses: [] },
+  ])
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  expect((await ui.find({ type: 'Text', text: /посмотри нишу/ }))?.text).toBe('посмотри нишу браузеров')
+  const hrefs = (await ui.findAll({ type: 'Link' })).map(one => one.props.href)
+  expect(hrefs).toEqual([
+    'https://github.com/x/y',
+    'https://ladybird.org/posts/alpha/',
+    'https://brave.com/leo/',
+  ])
+  await ui.unmount()
+})
+
+test('cleared links stay unpinned after a reload', async ($, on) => {
+  engine(on, [{ role: 'assistant', text: 'see https://example.com/one', toolUses: [] }])
+  on('command.run', () => ({ text: '' }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'chat-pins', args: 'clear' } as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.findAll({ type: 'Link' })).toEqual([])
   await ui.unmount()
 })

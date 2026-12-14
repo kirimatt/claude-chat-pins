@@ -4,14 +4,19 @@ import type { CoreEngineInterface, Register } from 'claude-code'
 import type { ChatTitle, Compaction, PinnedLink, Reminder, Todo, TodoStatus } from '../types'
 
 const PANE = 'chat-pins'
-const PANE_TITLE = 'Чат'
+const PANE_TITLE = 'Chat'
 const MAX_LINKS = 200
 const SHOWN_LINKS = 15
+// From this width up the pane lays its sections out side by side.
+const WIDE = 90
 
 // Bump a tag when that value's fields change: a reload keeps what an older
 // version stored, and the tag makes the new code start from `initial`.
 const links = atom({ plugin: 'chat-pins', key: 'links' } as const, [] as PinnedLink[], {
   shape: 'links-1',
+})
+const cleared = atom({ plugin: 'chat-pins', key: 'cleared' } as const, [] as string[], {
+  shape: 'cleared-1',
 })
 const todos = atom({ plugin: 'chat-pins', key: 'todos' } as const, [] as Todo[], {
   shape: 'todos-1',
@@ -19,14 +24,13 @@ const todos = atom({ plugin: 'chat-pins', key: 'todos' } as const, [] as Todo[],
 const title = atom(
   { plugin: 'chat-pins', key: 'title' } as const,
   { text: '', isGuess: true } as ChatTitle,
-  { shape: 'title-1' },
+  { shape: 'title-2' },
 )
 const compaction = atom(
   { plugin: 'chat-pins', key: 'compaction' } as const,
   { isRunning: false } as Compaction,
   { shape: 'compaction-1' },
 )
-
 // Reminders outlive the session: `$.store` keeps them, the atom mirrors them
 // for drawing.
 const reminders = atom({ plugin: 'chat-pins', key: 'reminders' } as const, [] as Reminder[], {
@@ -35,6 +39,8 @@ const reminders = atom({ plugin: 'chat-pins', key: 'reminders' } as const, [] as
 const STORE_KEY = 'reminders'
 const TOOL = 'remind'
 const CHIME = { asset: 'sounds/chime.wav' }
+
+type Engine = Pick<CoreEngineInterface, 'state' | 'store'>
 
 const URL_RE = /https?:\/\/[^\s<>"'`()[\]{}]+/g
 const TRAILING = /[.,;:!?*_~]+$/
@@ -53,15 +59,15 @@ function textOf(content: unknown): string {
 }
 
 function urlsIn(text: string): string[] {
-  const found = text.match(URL_RE) ?? []
+  const found = (text.match(URL_RE) ?? []).map(url => url.replace(TRAILING, ''))
 
-  return found.map(url => url.replace(TRAILING, '')).filter(url => url.length > 10)
+  return found.filter((url, i) => url.length > 10 && found.indexOf(url) === i)
 }
 
-function guessTitle(prompt: string): string {
-  const line = prompt.replace(/\s+/g, ' ').trim()
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, ' ').trim()
 
-  return line.length > 60 ? `${line.slice(0, 59)}…` : line
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
 function clock(ms: number): string {
@@ -71,10 +77,6 @@ function clock(ms: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function cut(text: string, width: number): string {
-  return text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text
-}
-
 function when(ms: number): string {
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -82,16 +84,20 @@ function when(ms: number): string {
   return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${clock(ms)}`
 }
 
+function cut(text: string, width: number): string {
+  return text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text
+}
+
 const MARK: Record<TodoStatus, string> = { completed: '✓', in_progress: '▶', pending: '○' }
 
-async function loadReminders($: Pick<CoreEngineInterface, 'state' | 'store'>): Promise<Reminder[]> {
+async function loadReminders($: Engine): Promise<Reminder[]> {
   const stored = await $.store.get(STORE_KEY)
 
   return Array.isArray(stored) ? (stored as Reminder[]) : []
 }
 
 async function saveReminders(
-  $: Pick<CoreEngineInterface, 'state' | 'store'>,
+  $: Engine,
   change: (list: Reminder[]) => Reminder[],
 ): Promise<Reminder[]> {
   const list = change(await loadReminders($))
@@ -101,23 +107,42 @@ async function saveReminders(
   return list
 }
 
+// Adds links in the order given, oldest first, leaving out those pinned
+// already and those the person cleared.
+async function pin($: Engine, found: PinnedLink[]): Promise<void> {
+  if (found.length === 0) return
+
+  const gone = new Set(await read($, cleared))
+  await update(
+    $,
+    links,
+    list => {
+      const have = new Set(list.map(one => one.url))
+      const fresh = found.filter(one => !have.has(one.url) && !gone.has(one.url))
+
+      return fresh.length === 0 ? list : [...list, ...fresh].slice(-MAX_LINKS)
+    },
+    { lasts: 'transcript' },
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'chat-pins',
       description:
-        'Панель: название чата, саммари, туду, ссылки, напоминания. links — все ссылки, clear — очистить ссылки, done — убрать сработавшие напоминания',
+        'Pane with the chat title, compaction, todos, links and reminders. links: every link; clear: unpin links; done: drop reminders that rang',
       argumentHint: '[links|clear|done]',
     })
     await $.tool.register({
       name: TOOL,
-      title: 'Напоминание',
+      title: 'Reminder',
       isDeferred: false,
       description:
         'Saves a reminder for the person. When it fires Claude Code plays a chime and shows it: ' +
         'at the next start of Claude Code, or at `at` if given (in a running session). ' +
         'Write `text` in the language the person used.',
-      whenToUse: 'The person asks to be reminded of something ("напомни мне", "remind me").',
+      whenToUse: 'The person asks to be reminded of something ("remind me", "напомни мне").',
       inputSchema: {
         type: 'object',
         properties: {
@@ -135,26 +160,24 @@ export const register: Register = on => {
 
     const ran = await next(e)
 
-    // A conversation already under way (a resume, the mod's first load):
-    // pin the links it holds, once, while nothing is pinned yet.
-    if ((await read($, links)).length === 0) {
-      const past = await $.session.messages({ last: 1000 })
-      if (!('deny' in past)) {
-        const at = await $.clock.now()
-        const seen = new Set<string>()
-        const found: PinnedLink[] = []
-        for (const one of past) {
-          for (const url of urlsIn(one.text ?? '')) {
-            if (seen.has(url)) continue
-            seen.add(url)
-            found.push({ url, from: one.role === 'user' ? 'user' : 'claude', at })
-          }
+    // A conversation under way (a resume, a reload, the mod's first load):
+    // pin the links it holds and name it after its first prompt.
+    const past = await $.session.messages({ last: 2000 })
+    if (!('deny' in past)) {
+      const at = await $.clock.now()
+      const found: PinnedLink[] = []
+      for (const one of past) {
+        for (const url of urlsIn(one.text ?? '')) {
+          found.push({ url, from: one.role === 'user' ? 'user' : 'claude', at })
         }
-        if (found.length > 0) {
-          await update($, links, list => (list.length === 0 ? found.slice(-MAX_LINKS) : list), {
-            lasts: 'transcript',
-          })
-        }
+      }
+      await pin($, found)
+
+      const first = past.find(one => one.role === 'user' && (one.text ?? '').trim() !== '')
+      if (first) {
+        await update($, title, now =>
+          now.isGuess ? { text: oneLine(first.text ?? '', 80), isGuess: true } : now,
+        )
       }
     }
 
@@ -177,7 +200,7 @@ export const register: Register = on => {
       if (fresh.length === 0) return
       void $.audio.play(CHIME).catch(() => undefined)
       for (const one of fresh) {
-        void $.ui.notify(`🔔 ${one.text}`, { title: 'Напоминание' })
+        void $.ui.notify(`🔔 ${one.text}`, { title: 'Reminder' })
       }
       await saveReminders($, all =>
         all.map(one => (fresh.some(f => f.id === one.id) ? { ...one, firedAt: at } : one)),
@@ -198,47 +221,57 @@ export const register: Register = on => {
       if (Number.isNaN(dueAt)) return { deny: `cannot read the date: ${input.at}` }
     }
     const now = await $.clock.now()
-    const one: Reminder = { id: `${now}-${Math.floor(Math.random() * 1e6)}`, text, createdAt: now, dueAt }
+    const one: Reminder = {
+      id: `${now}-${Math.floor(Math.random() * 1e6)}`,
+      text,
+      createdAt: now,
+      dueAt,
+    }
     await saveReminders($, all => [...all, one])
 
     return {
-      result: dueAt === undefined
-        ? `Saved. It rings at the next start of Claude Code.`
-        : `Saved. It rings at ${new Date(dueAt).toISOString()} if a session is running then, else at the next start.`,
+      result:
+        dueAt === undefined
+          ? 'Saved. It rings at the next start of Claude Code.'
+          : `Saved. It rings at ${new Date(dueAt).toISOString()} if a session is running then, else at the next start.`,
     }
   })
 
   on('command.run', { command: 'chat-pins' }, async ($, e) => {
-    if (e.args.trim() === 'links') {
+    const arg = e.args.trim()
+    if (arg === 'links') {
       const all = await read($, links)
 
       return {
         text:
           all.length === 0
-            ? 'Ссылок пока нет.'
+            ? 'No links yet.'
             : [...all].reverse().map((one, i) => `${i + 1}. ${one.url}`).join('\n'),
       }
     }
-    if (e.args.trim() === 'done') {
+    if (arg === 'done') {
       const left = await saveReminders($, all => all.filter(one => one.firedAt === undefined))
 
-      return { text: `Сработавшие напоминания убраны. Осталось: ${left.length}.` }
+      return { text: `Reminders that rang are gone. ${left.length} left.` }
     }
-    if (e.args.trim() === 'clear') {
+    if (arg === 'clear') {
+      const all = await read($, links)
+      await update($, cleared, list => [...new Set([...list, ...all.map(one => one.url)])], {
+        lasts: 'transcript',
+      })
       await update($, links, () => [], { lasts: 'transcript' })
 
-      return { text: 'Ссылки очищены.' }
+      return { text: 'Links unpinned.' }
     }
     await $.ui.open({ id: PANE, title: PANE_TITLE, focus: true })
 
-    return { text: 'Панель открыта.' }
+    return { text: 'Pane opened.' }
   })
 
-  // The chat title: the engine's, else the first prompt as a stand-in.
+  // The chat title: the engine's when it has one, else the first prompt.
   on('classic.SessionStart', async ($, e, next) => {
-    if (e.session_title) {
-      await update($, title, () => ({ text: e.session_title ?? '', isGuess: false }))
-    }
+    const named = e.session_title?.trim()
+    if (named) await update($, title, () => ({ text: named, isGuess: false }))
 
     return next(e)
   })
@@ -247,11 +280,9 @@ export const register: Register = on => {
     const named = e.session_title?.trim()
     if (named) {
       await update($, title, () => ({ text: named, isGuess: false }))
-    } else {
+    } else if (e.prompt.trim() !== '') {
       await update($, title, now =>
-        now.text === '' && e.prompt.trim() !== ''
-          ? { text: guessTitle(e.prompt), isGuess: true }
-          : now,
+        now.text === '' ? { text: oneLine(e.prompt, 80), isGuess: true } : now,
       )
     }
 
@@ -262,7 +293,7 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
 
-    const label = e.trigger === 'precompute' ? 'саммари готовится заранее…' : 'идёт саммари…'
+    const label = e.trigger === 'precompute' ? 'summary in the background…' : 'summarizing…'
     await update($, compaction, now => ({ ...now, isRunning: true, trigger: e.trigger }))
     $.ui.status(`⟳ ${label}`)
     try {
@@ -281,17 +312,9 @@ export const register: Register = on => {
       if (found.length > 0) {
         const at = await $.clock.now()
         const from: PinnedLink['from'] = e.door === 'prompt' ? 'user' : 'claude'
-        await update(
+        await pin(
           $,
-          links,
-          list => {
-            const fresh = found.filter(
-              (url, i) => found.indexOf(url) === i && !list.some(one => one.url === url),
-            )
-
-            return [...list, ...fresh.map(url => ({ url, from, at }))].slice(-MAX_LINKS)
-          },
-          { lasts: 'transcript' },
+          found.map(url => ({ url, from, at })),
         )
       }
     }
@@ -399,8 +422,8 @@ export const register: Register = on => {
     return (
       <Box>
         <Text wrap="truncate">
-          <Text bold>{name.text === '' ? 'Без названия' : name.text}</Text>
-          {job.isRunning && <Text color="yellow">{'  ⟳ саммари…'}</Text>}
+          <Text bold>{name.text === '' ? 'Untitled chat' : name.text}</Text>
+          {job.isRunning && <Text color="yellow">{'  ⟳ summarizing…'}</Text>}
           {list.length > 0 && (
             <Text dimColor>
               {`  ☐ ${done}/${list.length}`}
@@ -415,73 +438,64 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text, Link } = $.ui.resolve(e)
     const width = Math.max(20, e.props.bodyColumns ?? e.viewport?.columns ?? 40)
+    const isWide = width >= WIDE
     const name = await read($, title)
     const job = await read($, compaction)
     const list = await read($, todos)
     const pinned = await read($, links)
-    const done = list.filter(one => one.status === 'completed').length
     const notes = await read($, reminders)
+    const done = list.filter(one => one.status === 'completed').length
 
-    return (
-      <Box flexDirection="column">
-        <Text bold wrap="wrap">
-          {name.text === '' ? 'Без названия' : name.text}
-        </Text>
-        {name.isGuess && name.text !== '' && <Text dimColor>(по первому сообщению)</Text>}
+    // Side by side: links take half the width, todos and reminders the rest.
+    const linkColumns = isWide ? Math.floor((width - 4) / 2) : width
+    const restColumns = isWide ? width - linkColumns - 4 : width
 
+    const head = (
+      <Box flexDirection={isWide ? 'row' : 'column'} justifyContent="space-between" columnGap={2}>
+        <Box flexDirection="column" flexShrink={1}>
+          <Text bold wrap="wrap">
+            {name.text === '' ? 'Untitled chat' : name.text}
+          </Text>
+          {name.isGuess && name.text !== '' && <Text dimColor>(from the first prompt)</Text>}
+        </Box>
         {job.isRunning ? (
           <Text color="yellow">
-            {job.trigger === 'precompute' ? '⟳ саммари готовится заранее…' : '⟳ идёт саммари…'}
+            {job.trigger === 'precompute' ? '⟳ summary in the background…' : '⟳ summarizing…'}
           </Text>
         ) : (
           job.finishedAt !== undefined && (
-            <Text dimColor>последнее саммари в {clock(job.finishedAt)}</Text>
+            <Text dimColor>last summary at {clock(job.finishedAt)}</Text>
           )
         )}
+      </Box>
+    )
 
-        <Text> </Text>
-        <Text bold>Ссылки {pinned.length > 0 ? pinned.length : ''}</Text>
-        {pinned.length === 0 && <Text dimColor>пока нет</Text>}
-        {[...pinned].reverse().slice(0, SHOWN_LINKS).map(one => (
-          <Box>
-            <Text dimColor>{one.from === 'user' ? '› ' : '‹ '}</Text>
-            <Link href={one.url} label={cut(one.url.replace(/^https?:\/\//, ''), width - 3)} />
-          </Box>
-        ))}
+    const linkSection = (
+      <Box flexDirection="column" width={isWide ? linkColumns : undefined}>
+        <Text bold>Links {pinned.length > 0 ? pinned.length : ''}</Text>
+        {pinned.length === 0 && <Text dimColor>none yet</Text>}
+        {[...pinned]
+          .reverse()
+          .slice(0, SHOWN_LINKS)
+          .map(one => (
+            <Box>
+              <Text dimColor>{one.from === 'user' ? '› ' : '‹ '}</Text>
+              <Link
+                href={one.url}
+                label={cut(one.url.replace(/^https?:\/\//, ''), linkColumns - 2)}
+              />
+            </Box>
+          ))}
         {pinned.length > SHOWN_LINKS && (
-          <Text dimColor>ещё {pinned.length - SHOWN_LINKS}: /chat-pins links</Text>
+          <Text dimColor>{pinned.length - SHOWN_LINKS} more: /chat-pins links</Text>
         )}
+      </Box>
+    )
 
-        {notes.length > 0 && (
-          <Box flexDirection="column">
-            <Text> </Text>
-            <Text bold>Напоминания</Text>
-            {notes.map(one => (
-              <Box>
-                <Text
-                  wrap="wrap"
-                  color={one.firedAt !== undefined ? 'yellow' : undefined}
-                  dimColor={one.firedAt === undefined}
-                >
-                  {one.firedAt !== undefined ? '🔔 ' : '⏰ '}
-                  {one.text}
-                  {one.dueAt !== undefined && one.firedAt === undefined ? ` (${when(one.dueAt)})` : ''}{' '}
-                </Text>
-                <Button
-                  key={`done-${one.id}`}
-                  label="✓"
-                  onPress={() => saveReminders($, all => all.filter(r => r.id !== one.id))}
-                />
-              </Box>
-            ))}
-          </Box>
-        )}
-
-        <Text> </Text>
-        <Text bold>
-          Задачи {list.length > 0 ? `${done}/${list.length}` : ''}
-        </Text>
-        {list.length === 0 && <Text dimColor>пока нет</Text>}
+    const todoSection = (
+      <Box flexDirection="column">
+        <Text bold>Todos {list.length > 0 ? `${done}/${list.length}` : ''}</Text>
+        {list.length === 0 && <Text dimColor>none yet</Text>}
         {list.map(one => (
           <Text
             wrap="wrap"
@@ -491,7 +505,54 @@ export const register: Register = on => {
             {MARK[one.status]} {one.status === 'in_progress' ? (one.active ?? one.text) : one.text}
           </Text>
         ))}
+      </Box>
+    )
 
+    const reminderSection = notes.length > 0 && (
+      <Box flexDirection="column">
+        <Text bold>Reminders</Text>
+        {notes.map(one => (
+          <Box>
+            <Text
+              wrap="wrap"
+              color={one.firedAt !== undefined ? 'yellow' : undefined}
+              dimColor={one.firedAt === undefined}
+            >
+              {one.firedAt !== undefined ? '🔔 ' : '⏰ '}
+              {one.text}
+              {one.dueAt !== undefined && one.firedAt === undefined ? ` (${when(one.dueAt)})` : ''}{' '}
+            </Text>
+            <Button
+              key={`done-${one.id}`}
+              label="✓"
+              onPress={() => saveReminders($, all => all.filter(r => r.id !== one.id))}
+            />
+          </Box>
+        ))}
+      </Box>
+    )
+
+    if (isWide) {
+      return (
+        <Box flexDirection="column" rowGap={1}>
+          {head}
+          <Box flexDirection="row" columnGap={4}>
+            {linkSection}
+            <Box flexDirection="column" width={restColumns} rowGap={1}>
+              {reminderSection}
+              {todoSection}
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+
+    return (
+      <Box flexDirection="column" rowGap={1}>
+        {head}
+        {linkSection}
+        {reminderSection}
+        {todoSection}
       </Box>
     )
   })

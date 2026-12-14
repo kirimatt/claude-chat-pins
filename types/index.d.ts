@@ -29,6 +29,7 @@ declare module 'claude-code' {
       title: Shaped<ChatTitle>
       compaction: Shaped<Compaction>
       reminders: Shaped<Reminder[]>
+      cleared: Shaped<string[]>
     }
   }
 }

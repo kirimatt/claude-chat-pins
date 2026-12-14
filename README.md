@@ -2,13 +2,13 @@
 
 A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long chat in a side pane:
 
-- **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads.
-- **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane.
-- **Compaction indicator.** `⟳ идёт саммари…` in the pane, the band and the status line while the conversation is being summarized, then the time of the last summary.
+- **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads or the chat is resumed.
+- **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. Until Claude Code names the chat, the title is its first prompt.
+- **Compaction indicator.** `⟳ summarizing…` in the pane, the row above the prompt and the status line while the conversation is being summarized, then the time of the last summary.
 - **The whole todo list.** Every item from `TodoWrite` or the Task tools, with `✓` done, `▶` in progress, `○` pending, and `done/total` above the prompt.
-- **Reminders with a chime.** Ask Claude "напомни мне…" / "remind me…": it saves the reminder through the mod's `remind` tool. The reminder plays a chime and shows up at the next start of Claude Code, or at a given time if a session is running then. Press `✓` next to it in the pane to dismiss it.
+- **Reminders with a chime.** Ask Claude "remind me…" in any language: it saves the reminder through the mod's `remind` tool. The reminder plays a chime and shows up at the next start of Claude Code, or at a given time if a session is running then. Press `✓` next to it in the pane to dismiss it.
 
-The interface text is in Russian.
+On a wide pane links sit on the left and reminders and todos on the right; on a narrow one they stack.
 
 ## Install
 
@@ -36,7 +36,7 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 | --- | --- |
 | `/chat-pins` | Opens the pane |
 | `/chat-pins links` | Prints every pinned link (the pane shows the newest 15) |
-| `/chat-pins clear` | Unpins all links |
+| `/chat-pins clear` | Unpins all links; they stay unpinned after a reload |
 | `/chat-pins done` | Removes reminders that have already rung |
 
 ## Notes
