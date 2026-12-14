@@ -55,13 +55,16 @@ function engine(on: any, past: typeof history = []) {
 
     return { value: { kind: 'file', size: file.text.length, mtimeMs: file.mtimeMs, isLink: false } }
   })
-  on('fs.read', (_: unknown, e: { path: string }) => {
+  on('fs.read', (_: unknown, e: { path: string; offset?: number; length?: number }) => {
     const file = files.get(e.path)
     if (!file) throw new Error(`ENOENT: ${e.path}`)
+    const from = e.offset ?? 0
 
-    return { value: file.text }
+    return { value: file.text.slice(from, e.length === undefined ? undefined : from + e.length) }
   })
-  on('session.info', () => ({ value: { transcriptPath: '', platform: 'macos' } }))
+  on('session.info', () => ({
+    value: { transcriptPath: files.has('/t.jsonl') ? '/t.jsonl' : '', platform: 'macos' },
+  }))
   on('process.run', (_: unknown, e: unknown) => {
     opened.push(JSON.stringify(e))
 
@@ -157,6 +160,72 @@ test('a chat under way: its links are pinned and it is named after its first pro
     'https://ladybird.org/posts/alpha/',
     'https://brave.com/leo/',
   ])
+  await ui.unmount()
+})
+
+test('after a compaction the title skips the summary and command echoes', async ($, on) => {
+  engine(on, [
+    { role: 'user', text: 'This session is being continued from a previous conversation that ran out of context.', toolUses: [] },
+    { role: 'user', text: '<command-name>/chat-pins</command-name>', toolUses: [] },
+    { role: 'user', text: 'сделай мод с пинами', toolUses: [] },
+  ])
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  expect(await ui.find({ type: 'Text', text: /This session is being continued/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /сделай мод/ }))?.text).toBe('сделай мод с пинами')
+  await ui.unmount()
+})
+
+test('a title guessed before a compaction outlives it', async ($, on) => {
+  const past = [{ role: 'user', text: 'посмотри нишу браузеров', toolUses: [] }]
+  engine(on, past)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  past.splice(0, past.length,
+    { role: 'user', text: 'This session is being continued from a previous conversation.', toolUses: [] },
+    { role: 'user', text: 'я не вижу туду', toolUses: [] },
+  )
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  expect((await ui.find({ type: 'Text', text: /посмотри нишу/ }))?.text).toBe('посмотри нишу браузеров')
+  expect(await ui.find({ type: 'Text', text: /я не вижу туду/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the title is the name Claude Code gives the session, /rename first', async ($, on) => {
+  engine(on, [{ role: 'user', text: 'посмотри нишу браузеров', toolUses: [] }])
+  const lines = [
+    { type: 'user', message: { content: 'a line that says "type":"ai-title" in its text' } },
+    { type: 'ai-title', aiTitle: 'Ниша своего браузера', sessionId: 's' },
+  ]
+  files.set('/t.jsonl', { text: lines.map(one => JSON.stringify(one)).join('\n') + '\n', mtimeMs: 1 })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  expect((await ui.find({ type: 'Text', text: /Ниша/ }))?.text).toBe('Ниша своего браузера')
+  expect(await ui.find({ type: 'Text', text: /посмотри нишу/ })).toBeUndefined()
+  await ui.unmount()
+
+  const file = files.get('/t.jsonl')!
+  file.text += JSON.stringify({ type: 'custom-title', customTitle: 'chat-pins mod', sessionId: 's' }) + '\n'
+  file.text += JSON.stringify({ type: 'ai-title', aiTitle: 'Ниша и мод', sessionId: 's' }) + '\n'
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  expect((await ui.find({ type: 'Text', text: /chat-pins mod/ }))?.text).toBe('chat-pins mod')
+  await ui.unmount()
+})
+
+test('a link cut to fit is plain text, opened by its number', async ($, on) => {
+  const long = 'https://example.com/a/very/long/path/that/never/fits/in/a/narrow/pane/at/all'
+  engine(on, [{ role: 'assistant', text: `see https://ex.io/a and ${long}`, toolUses: [] }])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 60 } })
+  expect((await ui.findAll({ type: 'Link' })).map(one => one.props.href)).toEqual(['https://ex.io/a'])
+  expect((await ui.find({ type: 'Text', text: /^https:\/\/example\.com\/a\/very.*…$/ }))).toBeDefined()
   await ui.unmount()
 })
 
@@ -389,5 +458,29 @@ test('a pane 9 rows high fits every column into its rows', async ($, on) => {
   expect(texts.indexOf('○ Three')).toBeLessThan(texts.indexOf('✓ One'))
   // The head is one row: the context meter shares it with the title.
   expect(texts.filter(text => /context/.test(text)).length).toBe(1)
+  await ui.unmount()
+})
+
+test('a todo list all done still shows, as one row', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.run({ tool: 'mcp__chat-pins__pin', text: 'Repo is public' } as never)
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [
+      { content: 'One', status: 'completed', activeForm: 'One' },
+      { content: 'Two', status: 'completed', activeForm: 'Two' },
+    ],
+  })
+
+  const ui = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, bodyColumns: 200, scroll: { offset: 0, bodyRows: 9 } },
+  })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  expect(texts).toContain('Todos 2/2 ✓ all done')
+  expect(texts.some(text => /One|Two/.test(text))).toBe(false)
   await ui.unmount()
 })

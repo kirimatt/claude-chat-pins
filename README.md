@@ -5,7 +5,7 @@ A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long 
 - **Pinned decisions on top.** Say "pin this" / "закрепи" and Claude pins a one-line decision through the mod's `pin` tool, or pin it yourself with `/chat-pins pin <text>`. Pins are kept with the conversation, and every compaction is told to keep them word for word in its summary.
 - **Context fill.** `context ▰▰▰▰▰▰▰▱▱▱ 73%` in the pane head and above the prompt, yellow from 65%, red from 85%, so you see a compaction coming.
 - **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads or the chat is resumed.
-- **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. Until Claude Code names the chat, the title is its first prompt.
+- **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. The title is the name Claude Code gives the session, as `/resume` lists it: yours from `/rename`, else its own. Until there is one, it is the chat's first prompt.
 - **Compaction indicator.** `⟳ summarizing…` in the pane, the row above the prompt and the status line while the conversation is being summarized, then the time of the last summary.
 - **The whole todo list.** Every item from Claude Code's own todo tools (`TodoWrite` or the Task tools), with `✓` done, `▶` in progress, `○` pending. Where a session has neither, the mod gives Claude a `todos` tool of its own that writes the same list.
 - **The plan file.** A `PLAN.md` or `TODO.md` in the project root (or any file you name) shows as a plan: progress, then what is under way and the next open items under their headings. Items are markdown task lines, `- [ ]` open, `- [x]` done, `- [~]` under way; lines marked ✅ ✓ ☐ ⬜ count too. It follows the file as it changes.
@@ -51,7 +51,7 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 ## Notes
 
 - The pane opens by itself where the terminal is wide enough for a side pane; otherwise run `/chat-pins`. The row above the prompt is always there.
-- Links are drawn as terminal hyperlinks: click them in terminals that support OSC 8 links (iTerm2, Ghostty, kitty, WezTerm, VS Code). Elsewhere, such as Apple's Terminal, use `/chat-pins open N`.
+- Links are drawn as terminal hyperlinks: click them in terminals that support OSC 8 links (iTerm2, Ghostty, kitty, WezTerm, VS Code). Elsewhere, such as Apple's Terminal, use `/chat-pins open N`. A link too long for its column is cut and drawn as plain text, not a link: open it with `/chat-pins open N`.
 - The chime plays with `afplay`, so it sounds on macOS only. Elsewhere the reminder still shows.
 - Reminders are kept across sessions by Claude Code's plugin store on your machine. Links and todos are kept with the conversation, so `/resume` brings them back.
 - The mod makes no network requests.

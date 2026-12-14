@@ -205,6 +205,46 @@ async function pin($: Engine, found: PinnedLink[]): Promise<void> {
   )
 }
 
+// The name Claude Code itself gives the session, as `/resume` lists it: the one
+// set with /rename (`custom-title`), else its own (`ai-title`). Read from the
+// transcript, from where the last read stopped, a little before to catch a line
+// cut at the edge.
+const OVERLAP = 4096
+const seen = { path: '', scanned: 0, custom: '', ai: '' }
+
+async function refreshName($: Pick<CoreEngineInterface, 'state' | 'session' | 'fs'>): Promise<void> {
+  const { transcriptPath } = await $.session.info()
+  if (!transcriptPath) return
+  if (seen.path !== transcriptPath) Object.assign(seen, { path: transcriptPath, scanned: 0, custom: '', ai: '' })
+
+  const { size } = await $.fs.stat(transcriptPath)
+  if (size === seen.scanned) return
+  const from = size < seen.scanned ? 0 : Math.max(0, seen.scanned - OVERLAP)
+  const text = await $.fs.read(transcriptPath, { offset: from, length: size - from })
+  seen.scanned = size
+
+  for (const line of String(text).split('\n')) {
+    if (!line.includes('-title"')) continue
+    let entry: { type?: unknown; customTitle?: unknown; aiTitle?: unknown }
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') seen.custom = entry.customTitle
+    if (entry.type === 'ai-title' && typeof entry.aiTitle === 'string') seen.ai = entry.aiTitle
+  }
+
+  const name = oneLine(seen.custom || seen.ai, TITLE_MAX)
+  if (name === '') return
+  await update(
+    $,
+    title,
+    now => (now.text === name && !now.isGuess ? now : { text: name, isGuess: false }),
+    { lasts: 'transcript' },
+  )
+}
+
 async function refreshContext($: Pick<CoreEngineInterface, 'state' | 'session'>): Promise<void> {
   const usage = await $.session.usage()
   const fill: ContextFill = {
@@ -268,6 +308,18 @@ async function refreshPlan($: PlanEngine): Promise<void> {
     return
   }
   if (now.path !== null) await update($, plan, () => ({ path: null, name: '', mtimeMs: 0, items: [] }))
+}
+
+// A prompt the person typed: not a compaction summary, a command echo or a notice.
+const NOT_PROMPTS = [
+  /^This session is being continued from a previous conversation/,
+  /^<(command-|local-command-|system-reminder|bash-|task-notification)/,
+  /^\[Request interrupted/,
+  /^Caveat: /,
+]
+const isPrompt = (text: string): boolean => {
+  const trimmed = text.trim()
+  return trimmed !== '' && !NOT_PROMPTS.some(pattern => pattern.test(trimmed))
 }
 
 export const register: Register = on => {
@@ -368,10 +420,18 @@ export const register: Register = on => {
       }
       await pin($, found)
 
-      const first = past.find(one => one.role === 'user' && (one.text ?? '').trim() !== '')
+      const first = past.find(one => one.role === 'user' && isPrompt(one.text ?? ''))
       if (first) {
-        await update($, title, now =>
-          now.isGuess ? { text: oneLine(first.text ?? '', TITLE_MAX), isGuess: true } : now,
+        // A guess already made from a real prompt stays: after a compaction the
+        // first prompt left in the history is a later one.
+        await update(
+          $,
+          title,
+          now =>
+            now.isGuess && !isPrompt(now.text)
+              ? { text: oneLine(first.text ?? '', TITLE_MAX), isGuess: true }
+              : now,
+          { lasts: 'transcript' },
         )
       }
     }
@@ -379,7 +439,11 @@ export const register: Register = on => {
     await refreshPlan($).catch(() => undefined)
     $.clock.every(5_000, () => refreshPlan($).catch(() => undefined))
     await refreshContext($).catch(() => undefined)
-    $.clock.every(15_000, () => refreshContext($).catch(() => undefined))
+    await refreshName($).catch(() => undefined)
+    $.clock.every(15_000, async () => {
+      await refreshContext($).catch(() => undefined)
+      await refreshName($).catch(() => undefined)
+    })
 
     // Due reminders ring at start; the rest wait for their time.
     const now = await $.clock.now()
@@ -451,7 +515,10 @@ export const register: Register = on => {
   // The context fill after each answer of the main conversation.
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
-    if (e.agentId === undefined) await refreshContext($).catch(() => undefined)
+    if (e.agentId === undefined) {
+      await refreshContext($).catch(() => undefined)
+      await refreshName($).catch(() => undefined)
+    }
 
     return done
   })
@@ -584,7 +651,7 @@ export const register: Register = on => {
   // The chat title: the engine's when it has one, else the first prompt.
   on('classic.SessionStart', async ($, e, next) => {
     const named = e.session_title?.trim()
-    if (named) await update($, title, () => ({ text: named, isGuess: false }))
+    if (named) await update($, title, () => ({ text: named, isGuess: false }), { lasts: 'transcript' })
 
     return next(e)
   })
@@ -592,10 +659,13 @@ export const register: Register = on => {
   on('classic.UserPromptSubmit', async ($, e, next) => {
     const named = e.session_title?.trim()
     if (named) {
-      await update($, title, () => ({ text: named, isGuess: false }))
-    } else if (e.prompt.trim() !== '') {
-      await update($, title, now =>
-        now.text === '' ? { text: oneLine(e.prompt, TITLE_MAX), isGuess: true } : now,
+      await update($, title, () => ({ text: named, isGuess: false }), { lasts: 'transcript' })
+    } else if (isPrompt(e.prompt)) {
+      await update(
+        $,
+        title,
+        now => (!isPrompt(now.text) ? { text: oneLine(e.prompt, TITLE_MAX), isGuess: true } : now),
+        { lasts: 'transcript' },
       )
     }
 
@@ -820,7 +890,8 @@ export const register: Register = on => {
     // Each section: a header and its rows, most important first. A column
     // gives every section its header and one row, then the rest in order.
     type Row = { key: string; draw: (columns: number) => unknown }
-    type Section = { header: string; rows: Row[]; empty?: string }
+    // `isKept`: the header stays when there are no rows (Todos all done).
+    type Section = { header: string; rows: Row[]; empty?: string; isKept?: boolean }
 
     const pinRows: Row[] = pinned.map((one, i) => ({
       key: one.id,
@@ -835,11 +906,14 @@ export const register: Register = on => {
       key: one.url,
       draw: (columns: number) => {
         const mark = `${String(i + 1).padStart(2)} ${one.from === 'user' ? '›' : '‹'} `
+        const label = cut(one.url, columns - mark.length)
 
+        // A cut address is no link: a click would open the whole URL from a part
+        // of it. It is opened with `/chat-pins open N`.
         return (
           <Box>
             <Text dimColor>{mark}</Text>
-            <Link href={one.url} label={cut(one.url, columns - mark.length)} />
+            {label === one.url ? <Link href={one.url} label={label} /> : <Text>{label}</Text>}
           </Box>
         )
       },
@@ -905,6 +979,7 @@ export const register: Register = on => {
           list.length === 0 ? 'Todos' : done === list.length ? `Todos ${done}/${list.length} ✓ all done` : `Todos ${done}/${list.length}`,
         rows: todoRows,
         empty: list.length === 0 ? 'none yet' : undefined,
+        isKept: true,
       } as Section,
       plan: {
         header: `Plan ${planned.items.length > 0 ? `${planDone}/${planned.items.length} ` : ''}· ${planned.name}`,
@@ -914,7 +989,9 @@ export const register: Register = on => {
     }
 
     function column(parts: Section[], rows: number, columns: number) {
-      const shown = parts.filter(part => part.rows.length > 0 || part.empty !== undefined)
+      const shown = parts.filter(
+        part => part.rows.length > 0 || part.empty !== undefined || part.isKept === true,
+      )
       // Every section first gets its header and one row.
       const take = shown.map(() => 0)
       let left = rows - shown.length
