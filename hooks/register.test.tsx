@@ -266,11 +266,10 @@ test('a PLAN.md in the project root shows as the plan, with its sections', async
   const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
   expect(texts.find(text => /^Plan/.test(text))).toContain('2/6')
   expect(texts.find(text => /^Plan/.test(text))).toContain('PLAN.md')
-  expect(texts).toContain('▶ Protobuf over TLS')
-  expect(texts).toContain('2. Client')
-  expect(texts).toContain('○ Inventory screen')
-  expect(texts).toContain('○ Chat window')
-  expect(texts).toContain('○ Open thing')
+  expect(texts).toContain('▶ Protobuf over TLS  1. Core')
+  expect(texts).toContain('○ Inventory screen  2. Client')
+  expect(texts).toContain('○ Chat window  2. Client')
+  expect(texts).toContain('○ Open thing  3. Later')
   expect(texts.some(text => /Shipped thing/.test(text))).toBe(false)
   expect(texts.some(text => /Login over HTTPS/.test(text))).toBe(false)
   expect(texts.some(text => /not a task/.test(text))).toBe(false)
@@ -352,5 +351,43 @@ test('the head shows how full the context is', async ($, on) => {
   const meter = await ui.find({ type: 'Text', text: /context/ })
   expect(meter?.text).toContain('91%')
   expect(meter?.text).toContain('▰▰▰▰▰▰▰▰▰▱')
+  await ui.unmount()
+})
+
+test('a pane 9 rows high fits every column into its rows', async ($, on) => {
+  const many = Array.from({ length: 30 }, (_, i) => ({
+    role: 'assistant' as const,
+    text: `https://example.com/page-${i}`,
+    toolUses: [] as [],
+  }))
+  engine(on, many)
+  on('tool.call', () => ({ result: {} }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.run({ tool: 'mcp__chat-pins__pin', text: 'Repo is public' } as never)
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [
+      { content: 'One', status: 'completed', activeForm: 'One' },
+      { content: 'Two', status: 'in_progress', activeForm: 'Doing two' },
+      { content: 'Three', status: 'pending', activeForm: 'Three' },
+    ],
+  })
+
+  const ui = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, bodyColumns: 200, scroll: { offset: 0, bodyRows: 9 } },
+  })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  // Links: header, 6 rows, "+24 more" = 8 rows under the one-row head.
+  expect((await ui.findAll({ type: 'Link' })).length).toBe(6)
+  expect(texts).toContain('+24 more')
+  // Todos: the one under way first, then the open one, then the done one.
+  const two = texts.indexOf('▶ Doing two')
+  expect(two).toBeGreaterThan(-1)
+  expect(two).toBeLessThan(texts.indexOf('○ Three'))
+  expect(texts.indexOf('○ Three')).toBeLessThan(texts.indexOf('✓ One'))
+  // The head is one row: the context meter shares it with the title.
+  expect(texts.filter(text => /context/.test(text)).length).toBe(1)
   await ui.unmount()
 })

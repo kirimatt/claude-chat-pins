@@ -771,184 +771,217 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text, Link } = $.ui.resolve(e)
+    const { Box, Text, Link } = $.ui.resolve(e)
     const width = Math.max(20, e.props.bodyColumns ?? e.viewport?.columns ?? 40)
+    const height = Math.max(6, e.props.scroll?.bodyRows ?? (e.viewport?.rows ?? 24) - 4)
     const isWide = width >= WIDE
     const name = await read($, title)
     const job = await read($, compaction)
     const list = await read($, todos)
-    const pinned = await read($, links)
+    const pinnedLinks = await read($, links)
     const notes = await read($, reminders)
     const planned = await read($, plan)
-    const pinned_ = await read($, pins)
+    const pinned = await read($, pins)
     const fill = await read($, context)
-    const done = list.filter(one => one.status === 'completed').length
 
-    // Side by side: links take half the width, todos and reminders the rest.
-    const linkColumns = isWide ? Math.floor((width - 4) / 2) : width
-    const restColumns = isWide ? width - linkColumns - 4 : width
-
+    // The head: the title takes what the status on its right leaves.
+    const status = job.isRunning
+      ? job.trigger === 'precompute'
+        ? '⟳ summary in the background…'
+        : '⟳ summarizing…'
+      : [
+          job.finishedAt !== undefined ? `summary ${clock(job.finishedAt)}` : '',
+          fill.percent !== undefined ? `context ${bar(fill.percent, 10)} ${fill.percent}%` : '',
+        ]
+          .filter(Boolean)
+          .join('  ')
+    const statusColor = job.isRunning
+      ? 'yellow'
+      : fill.percent !== undefined
+        ? fillColor(fill.percent)
+        : undefined
     const head = (
-      <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
+      <Box flexDirection="row" columnGap={2}>
         <Box flexGrow={1} flexShrink={1}>
           <Text bold wrap="truncate-end">
             {name.text === '' ? 'Untitled chat' : name.text}
           </Text>
         </Box>
-        {job.isRunning ? (
-          <Text color="yellow">
-            {job.trigger === 'precompute' ? '⟳ summary in the background…' : '⟳ summarizing…'}
-          </Text>
-        ) : (
-          <Text>
-            {job.finishedAt !== undefined && (
-              <Text dimColor>{`summary at ${clock(job.finishedAt)}  `}</Text>
-            )}
-            {fill.percent !== undefined && (
-              <Text color={fillColor(fill.percent)} dimColor={fillColor(fill.percent) === undefined}>
-                {`context ${bar(fill.percent, 10)} ${fill.percent}%`}
-              </Text>
-            )}
-          </Text>
+        {status !== '' && (
+          <Box flexShrink={0}>
+            <Text wrap="truncate-end" color={statusColor} dimColor={statusColor === undefined}>
+              {status}
+            </Text>
+          </Box>
         )}
       </Box>
     )
 
-    const pinSection = pinned_.length > 0 && (
-      <Box flexDirection="column">
-        <Text bold>Pinned {pinned_.length}</Text>
-        {pinned_.map((one, i) => (
-          <Text wrap="wrap">
-            <Text dimColor>{`${String(i + 1).padStart(2)} `}</Text>
-            {one.text}
-          </Text>
-        ))}
-      </Box>
-    )
+    // Each section: a header and its rows, most important first. A column
+    // gives every section its header and one row, then the rest in order.
+    type Row = { key: string; draw: (columns: number) => unknown }
+    type Section = { header: string; rows: Row[]; empty?: string }
 
-    const linkSection = (
-      <Box flexDirection="column" width={isWide ? linkColumns : undefined}>
-        <Text bold>Links {pinned.length > 0 ? pinned.length : ''}</Text>
-        {pinned.length === 0 && <Text dimColor>none yet</Text>}
-        {[...pinned]
-          .reverse()
-          .slice(0, SHOWN_LINKS)
-          .map((one, i) => {
-            const mark = `${String(i + 1).padStart(2)} ${one.from === 'user' ? '›' : '‹'} `
+    const pinRows: Row[] = pinned.map((one, i) => ({
+      key: one.id,
+      draw: () => (
+        <Text wrap="truncate-end">
+          <Text dimColor>{`${String(i + 1).padStart(2)} `}</Text>
+          {one.text}
+        </Text>
+      ),
+    }))
+    const linkRows: Row[] = [...pinnedLinks].reverse().map((one, i) => ({
+      key: one.url,
+      draw: (columns: number) => {
+        const mark = `${String(i + 1).padStart(2)} ${one.from === 'user' ? '›' : '‹'} `
 
-            return (
-              <Box>
-                <Text dimColor>{mark}</Text>
-                <Link href={one.url} label={cut(one.url, linkColumns - mark.length)} />
-              </Box>
-            )
-          })}
-        {pinned.length > 0 && (
-          <Text dimColor>
-            /chat-pins open N opens one
-            {pinned.length > SHOWN_LINKS ? `; ${pinned.length - SHOWN_LINKS} more: /chat-pins links` : ''}
-          </Text>
-        )}
-      </Box>
-    )
-
-    const todoSection = (
-      <Box flexDirection="column">
-        <Text bold>Todos {list.length > 0 ? `${done}/${list.length}` : ''}</Text>
-        {list.length === 0 && <Text dimColor>none yet</Text>}
-        {list.map(one => (
-          <Text
-            wrap="wrap"
-            dimColor={one.status === 'completed'}
-            color={one.status === 'in_progress' ? 'cyan' : undefined}
-          >
-            {MARK[one.status]} {one.status === 'in_progress' ? (one.active ?? one.text) : one.text}
-          </Text>
-        ))}
-      </Box>
-    )
-
+        return (
+          <Box>
+            <Text dimColor>{mark}</Text>
+            <Link href={one.url} label={cut(one.url, columns - mark.length)} />
+          </Box>
+        )
+      },
+    }))
+    const order: Record<TodoStatus, number> = { in_progress: 0, pending: 1, completed: 2 }
+    const done = list.filter(one => one.status === 'completed').length
+    const todoRows: Row[] =
+      list.length > 0 && done === list.length
+        ? []
+        : [...list]
+            .sort((a, b) => order[a.status] - order[b.status])
+            .map(one => ({
+              key: `todo-${one.id}`,
+              draw: () => (
+                <Text
+                  wrap="truncate-end"
+                  dimColor={one.status === 'completed'}
+                  color={one.status === 'in_progress' ? 'cyan' : undefined}
+                >
+                  {MARK[one.status]} {one.status === 'in_progress' ? (one.active ?? one.text) : one.text}
+                </Text>
+              ),
+            }))
     const planDone = planned.items.filter(one => one.status === 'completed').length
-    const planNext = [
+    const planOpen = [
       ...planned.items.filter(one => one.status === 'in_progress'),
       ...planned.items.filter(one => one.status === 'pending'),
     ]
-    const planSection = planned.path !== null && (
-      <Box flexDirection="column">
-        <Text bold wrap="truncate-end">
-          Plan {planned.items.length > 0 ? `${planDone}/${planned.items.length} ` : ''}
-          <Text dimColor>{planned.name}</Text>
+    const planRows: Row[] = planOpen.map((one, i) => ({
+      key: `plan-${i}`,
+      draw: () => (
+        <Text wrap="truncate-end" color={one.status === 'in_progress' ? 'cyan' : undefined}>
+          {MARK[one.status]} {one.text}
+          {one.section ? <Text dimColor>{`  ${one.section}`}</Text> : ''}
         </Text>
-        {planned.items.length === 0 && <Text dimColor>no checkboxes in it</Text>}
-        {planned.items.length > 0 && planNext.length === 0 && <Text dimColor>all done ✓</Text>}
-        {planNext.slice(0, PLAN_SHOWN).map((one, i) => {
-          const before = i === 0 ? undefined : planNext[i - 1]?.section
-          const isNewSection = one.section !== undefined && one.section !== before
+      ),
+    }))
+    const noteRows: Row[] = notes.map(one => ({
+      key: `note-${one.id}`,
+      draw: () => (
+        <Text
+          wrap="truncate-end"
+          color={one.firedAt !== undefined ? 'yellow' : undefined}
+          dimColor={one.firedAt === undefined}
+        >
+          {one.firedAt !== undefined ? '🔔 ' : '⏰ '}
+          {one.text}
+          {one.dueAt !== undefined && one.firedAt === undefined ? ` (${when(one.dueAt)})` : ''}
+        </Text>
+      ),
+    }))
 
-          return (
-            <Box flexDirection="column">
-              {isNewSection && <Text dimColor wrap="truncate-end">{one.section}</Text>}
-              <Text wrap="wrap" color={one.status === 'in_progress' ? 'cyan' : undefined}>
-                {MARK[one.status]} {one.text}
-              </Text>
-            </Box>
-          )
-        })}
-        {planNext.length > PLAN_SHOWN && (
-          <Text dimColor>{planNext.length - PLAN_SHOWN} more open</Text>
-        )}
-      </Box>
-    )
+    const sections = {
+      pins: { header: `Pinned ${pinned.length}`, rows: pinRows } as Section,
+      links: {
+        header: `Links ${pinnedLinks.length > 0 ? `${pinnedLinks.length} · /chat-pins open N` : ''}`,
+        rows: linkRows,
+        empty: 'none yet',
+      } as Section,
+      notes: { header: 'Reminders', rows: noteRows } as Section,
+      todos: {
+        header:
+          list.length === 0 ? 'Todos' : done === list.length ? `Todos ${done}/${list.length} ✓ all done` : `Todos ${done}/${list.length}`,
+        rows: todoRows,
+        empty: list.length === 0 ? 'none yet' : undefined,
+      } as Section,
+      plan: {
+        header: `Plan ${planned.items.length > 0 ? `${planDone}/${planned.items.length} ` : ''}· ${planned.name}`,
+        rows: planRows,
+        empty: planned.items.length === 0 ? 'no checkboxes in it' : 'all done ✓',
+      } as Section,
+    }
 
-    const reminderSection = notes.length > 0 && (
-      <Box flexDirection="column">
-        <Text bold>Reminders</Text>
-        {notes.map(one => (
-          <Box>
-            <Text
-              wrap="wrap"
-              color={one.firedAt !== undefined ? 'yellow' : undefined}
-              dimColor={one.firedAt === undefined}
-            >
-              {one.firedAt !== undefined ? '🔔 ' : '⏰ '}
-              {one.text}
-              {one.dueAt !== undefined && one.firedAt === undefined ? ` (${when(one.dueAt)})` : ''}{' '}
-            </Text>
-            <Button
-              key={`done-${one.id}`}
-              label="✓"
-              onPress={() => saveReminders($, all => all.filter(r => r.id !== one.id))}
-            />
-          </Box>
-        ))}
-      </Box>
-    )
+    function column(parts: Section[], rows: number, columns: number) {
+      const shown = parts.filter(part => part.rows.length > 0 || part.empty !== undefined)
+      // Every section first gets its header and one row.
+      const take = shown.map(() => 0)
+      let left = rows - shown.length
+      shown.forEach((part, i) => {
+        if (left > 0 && (part.rows.length > 0 || part.empty)) {
+          take[i] = 1
+          left -= 1
+        }
+      })
+      // Then the rest, in order. A cut section spends its last row on "+N more".
+      shown.forEach((part, i) => {
+        const want = part.rows.length - (take[i] ?? 0)
+        if (want <= 0 || left <= 0) return
+        const extra = Math.min(want, left)
+        take[i] = (take[i] ?? 0) + extra
+        left -= extra
+      })
+
+      return (
+        <Box flexDirection="column" width={columns}>
+          {shown.map((part, i) => {
+            const count = take[i] ?? 0
+            const visible = part.rows.slice(0, part.rows.length > count ? Math.max(0, count - 1) : count)
+            const hidden = part.rows.length - visible.length
+
+            return (
+              <Box flexDirection="column">
+                <Text bold wrap="truncate-end">
+                  {part.header}
+                </Text>
+                {part.rows.length === 0 && part.empty && count > 0 && (
+                  <Text dimColor>{part.empty}</Text>
+                )}
+                {visible.map(row => row.draw(columns) as never)}
+                {hidden > 0 && count > 0 && <Text dimColor>{`+${hidden} more`}</Text>}
+              </Box>
+            )
+          })}
+        </Box>
+      )
+    }
+
+    const work = [sections.notes, sections.todos, ...(planned.path !== null ? [sections.plan] : [])]
+    const body = height - 1
 
     if (isWide) {
+      const gap = 3
+      const hasPins = pinned.length > 0
+      const parts = hasPins ? 3 : 2
+      const share = Math.floor((width - gap * (parts - 1)) / parts)
+
       return (
-        <Box flexDirection="column" rowGap={1}>
+        <Box flexDirection="column">
           {head}
-          {pinSection}
-          <Box flexDirection="row" columnGap={4}>
-            {linkSection}
-            <Box flexDirection="column" width={restColumns} rowGap={1}>
-              {reminderSection}
-              {todoSection}
-              {planSection}
-            </Box>
+          <Box flexDirection="row" columnGap={gap}>
+            {hasPins && column([sections.pins], body, share)}
+            {column([sections.links], body, share)}
+            {column(work, body, width - share * (parts - 1) - gap * (parts - 1))}
           </Box>
         </Box>
       )
     }
 
     return (
-      <Box flexDirection="column" rowGap={1}>
+      <Box flexDirection="column">
         {head}
-        {pinSection}
-        {linkSection}
-        {reminderSection}
-        {todoSection}
-        {planSection}
+        {column([...(pinned.length > 0 ? [sections.pins] : []), sections.links, ...work], body, width)}
       </Box>
     )
   })
