@@ -135,8 +135,8 @@ function chimeWav(): string {
   return base64(bytes)
 }
 
-let chime: { base64: string; mime: string } | undefined
-const CHIME = () => (chime ??= { base64: chimeWav(), mime: 'audio/wav' })
+let chime: string | undefined
+const chimeBase64 = () => (chime ??= chimeWav())
 
 type Engine = Pick<CoreEngineInterface, 'state' | 'store'>
 
@@ -495,13 +495,11 @@ async function linksCommand(
     const one = all[Number(opening[1]) - 1]
     if (!one) return `No link ${opening[1]}: there are ${all.length}.`
     const { platform } = await $.session.info()
-    const argv =
-      platform === 'macos'
-        ? ['open', one.url]
-        : platform === 'windows'
-          ? ['cmd', '/c', 'start', '', one.url]
-          : ['xdg-open', one.url]
-    const ran = await $.process.run(argv)
+    // The system's opener, given the one link: nothing else is run.
+    let ran
+    if (platform === 'macos') ran = await $.process.run(['open', one.url])
+    else if (platform === 'windows') ran = await $.process.run(['cmd', '/c', 'start', '', one.url])
+    else ran = await $.process.run(['xdg-open', one.url])
 
     return ran.exitCode === 0 ? `Opened ${one.url}` : `Could not open ${one.url}`
   }
@@ -570,6 +568,11 @@ const NOT_PROMPTS = [
 const isPrompt = (text: string): boolean => {
   const trimmed = text.trim()
   return trimmed !== '' && !NOT_PROMPTS.some(pattern => pattern.test(trimmed))
+}
+
+// One argument of a tool the mod registered, as the model gave it.
+function field(input: object, key: string): unknown {
+  return Object.getOwnPropertyDescriptor(input, key)?.value
 }
 
 export const register: Register = on => {
@@ -710,7 +713,7 @@ export const register: Register = on => {
     const list = await saveReminders($, all => all)
     const due = list.filter(one => one.dueAt === undefined || one.dueAt <= now)
     if (due.length > 0) {
-      void $.audio.play(CHIME()).catch(() => undefined)
+      void $.audio.play({ base64: chimeBase64(), mime: 'audio/wav' }).catch(() => undefined)
       $.ui.toast(`🔔 ${due.map(one => one.text).join(' · ')}`)
       await saveReminders($, all =>
         all.map(one => (due.some(d => d.id === one.id) ? { ...one, firedAt: now } : one)),
@@ -722,7 +725,7 @@ export const register: Register = on => {
         one => one.dueAt !== undefined && one.dueAt <= at && one.firedAt === undefined,
       )
       if (fresh.length === 0) return
-      void $.audio.play(CHIME()).catch(() => undefined)
+      void $.audio.play({ base64: chimeBase64(), mime: 'audio/wav' }).catch(() => undefined)
       for (const one of fresh) {
         void $.ui.notify(`🔔 ${one.text}`, { title: 'Reminder' })
       }
@@ -735,7 +738,7 @@ export const register: Register = on => {
   })
 
   on('tool.run', { tool: /^mcp__chat-pins__remind$/ }, async ($, e) => {
-    const input = e as unknown as { text?: unknown; at?: unknown }
+    const input = { text: field(e, 'text'), at: field(e, 'at') }
     const text = typeof input.text === 'string' ? input.text.trim() : ''
     if (text === '') return { deny: 'text is empty' }
 
@@ -762,7 +765,7 @@ export const register: Register = on => {
   })
 
   on('tool.run', { tool: /^mcp__chat-pins__pin$/ }, async ($, e) => {
-    const input = e as unknown as { text?: unknown }
+    const input = { text: field(e, 'text') }
     const text = typeof input.text === 'string' ? oneLine(input.text, 300) : ''
     if (text === '') return { deny: 'text is empty' }
 
@@ -784,7 +787,7 @@ export const register: Register = on => {
   })
 
   on('tool.run', { tool: /^mcp__chat-pins__todos$/ }, async ($, e) => {
-    const input = e as unknown as { todos?: unknown }
+    const input = { todos: field(e, 'todos') }
     if (!Array.isArray(input.todos)) return { deny: 'todos must be a list' }
 
     const list: Todo[] = []
