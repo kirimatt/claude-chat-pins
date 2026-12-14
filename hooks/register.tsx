@@ -39,6 +39,7 @@ const reminders = atom({ plugin: 'chat-pins', key: 'reminders' } as const, [] as
 })
 const STORE_KEY = 'reminders'
 const TOOL = 'remind'
+const TODO_TOOL = 'todos'
 const CHIME = { asset: 'sounds/chime.wav' }
 
 type Engine = Pick<CoreEngineInterface, 'state' | 'store'>
@@ -132,8 +133,8 @@ export const register: Register = on => {
     await $.command.register({
       name: 'chat-pins',
       description:
-        'Pane with the chat title, compaction, todos, links and reminders. links: every link; clear: unpin links; done: drop reminders that rang',
-      argumentHint: '[links|clear|done]',
+        'Pane with the chat title, compaction, todos, links and reminders. open N: open link N; links: every link; clear: unpin links; done: drop reminders that rang',
+      argumentHint: '[open N|links|clear|done]',
     })
     await $.tool.register({
       name: TOOL,
@@ -157,6 +158,40 @@ export const register: Register = on => {
         required: ['text'],
       },
     })
+    // Sessions without TodoWrite or the Task tools get the mod's own list.
+    const builtIn = (await $.tool.list()).some(
+      tool => tool.name === 'TodoWrite' || tool.name === 'TaskCreate',
+    )
+    if (!builtIn) {
+      await $.tool.register({
+        name: TODO_TOOL,
+        title: 'Todos',
+        isDeferred: false,
+        description:
+          'Writes the todo list the person sees in the chat-pins pane, replacing it whole. ' +
+          'Use it for work of three or more steps: list the steps, keep exactly one in_progress, ' +
+          'mark each completed as soon as it is done, and send the whole list each time.',
+        whenToUse: 'A task has several steps, or the person gives a list of things to do.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            todos: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  content: { type: 'string', description: 'The step, imperative ("Run the tests").' },
+                  status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+                  activeForm: { type: 'string', description: 'The step while it runs ("Running the tests").' },
+                },
+                required: ['content', 'status'],
+              },
+            },
+          },
+          required: ['todos'],
+        },
+      })
+    }
     void $.ui.open({ id: PANE, title: PANE_TITLE })
 
     const ran = await next(e)
@@ -238,8 +273,49 @@ export const register: Register = on => {
     }
   })
 
+  on('tool.run', { tool: /^mcp__chat-pins__todos$/ }, async ($, e) => {
+    const input = e as unknown as { todos?: unknown }
+    if (!Array.isArray(input.todos)) return { deny: 'todos must be a list' }
+
+    const list: Todo[] = []
+    for (const [i, one] of input.todos.entries()) {
+      const item = one as { content?: unknown; status?: unknown; activeForm?: unknown }
+      const status = item.status
+      if (typeof item.content !== 'string' || (status !== 'pending' && status !== 'in_progress' && status !== 'completed')) {
+        return { deny: `item ${i + 1} needs content and a status of pending, in_progress or completed` }
+      }
+      list.push({
+        id: String(i),
+        text: item.content,
+        active: typeof item.activeForm === 'string' ? item.activeForm : undefined,
+        status,
+      })
+    }
+    await update($, todos, () => list, { lasts: 'transcript' })
+    const done = list.filter(one => one.status === 'completed').length
+
+    return { result: `Todo list saved: ${done}/${list.length} done.` }
+  })
+
   on('command.run', { command: 'chat-pins' }, async ($, e) => {
     const arg = e.args.trim()
+    const opening = /^open\s+(\d+)$/.exec(arg)
+    if (opening) {
+      const all = [...(await read($, links))].reverse()
+      const one = all[Number(opening[1]) - 1]
+      if (!one) return { text: `No link ${opening[1]}: there are ${all.length}.` }
+
+      const { platform } = await $.session.info()
+      const argv =
+        platform === 'macos'
+          ? ['open', one.url]
+          : platform === 'windows'
+            ? ['cmd', '/c', 'start', '', one.url]
+            : ['xdg-open', one.url]
+      const ran = await $.process.run(argv)
+
+      return { text: ran.exitCode === 0 ? `Opened ${one.url}` : `Could not open ${one.url}` }
+    }
     if (arg === 'links') {
       const all = await read($, links)
 
@@ -496,17 +572,21 @@ export const register: Register = on => {
         {[...pinned]
           .reverse()
           .slice(0, SHOWN_LINKS)
-          .map(one => (
-            <Box>
-              <Text dimColor>{one.from === 'user' ? '› ' : '‹ '}</Text>
-              <Link
-                href={one.url}
-                label={cut(one.url.replace(/^https?:\/\//, ''), linkColumns - 2)}
-              />
-            </Box>
-          ))}
-        {pinned.length > SHOWN_LINKS && (
-          <Text dimColor>{pinned.length - SHOWN_LINKS} more: /chat-pins links</Text>
+          .map((one, i) => {
+            const mark = `${String(i + 1).padStart(2)} ${one.from === 'user' ? '›' : '‹'} `
+
+            return (
+              <Box>
+                <Text dimColor>{mark}</Text>
+                <Link href={one.url} label={cut(one.url, linkColumns - mark.length)} />
+              </Box>
+            )
+          })}
+        {pinned.length > 0 && (
+          <Text dimColor>
+            /chat-pins open N opens one
+            {pinned.length > SHOWN_LINKS ? `; ${pinned.length - SHOWN_LINKS} more: /chat-pins links` : ''}
+          </Text>
         )}
       </Box>
     )

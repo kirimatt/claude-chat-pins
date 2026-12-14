@@ -18,10 +18,12 @@ const PANE = {
 const NOW = Date.parse('2026-12-15T10:00:00Z')
 
 // Each hook here stands for the engine beneath the mod.
+let opened: string[] = []
 let history: { role: 'user' | 'assistant'; text: string; toolUses: [] }[] = []
 
 function engine(on: any, past: typeof history = []) {
   history = past
+  opened = []
   const store = new Map<string, unknown>()
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
@@ -38,6 +40,13 @@ function engine(on: any, past: typeof history = []) {
   on('ui.notify', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.messages', () => ({ value: history }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.info', () => ({ value: { transcriptPath: '', platform: 'macos' } }))
+  on('process.run', (_: unknown, e: unknown) => {
+    opened.push(JSON.stringify(e))
+
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
 }
 
@@ -170,4 +179,40 @@ test('the row above the prompt shows the title only while the pane is not seen',
   const hidden = await $.ui.mount(BAND as never)
   expect((await hidden.find({ type: 'Text', text: /посмотри нишу/ }))?.text).toContain('посмотри нишу')
   await hidden.unmount()
+})
+
+test('without built-in todo tools the model writes the list through the mod', async ($, on) => {
+  engine(on)
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const saved = await $.tool.run({
+    tool: 'mcp__chat-pins__todos',
+    todos: [
+      { content: 'Fix links', status: 'completed' },
+      { content: 'Add todos', status: 'in_progress', activeForm: 'Adding todos' },
+    ],
+  } as never)
+  expect(saved.deny).toBeUndefined()
+
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: /Todos/ }))?.text).toContain('1/2')
+  expect((await ui.find({ type: 'Text', text: /Adding todos/ }))?.text).toContain('▶')
+  await ui.unmount()
+})
+
+test('/chat-pins open N opens the link numbered N in the pane', async ($, on) => {
+  engine(on, [
+    { role: 'assistant', text: 'https://example.com/older', toolUses: [] },
+    { role: 'assistant', text: 'https://example.com/newer', toolUses: [] },
+  ])
+  on('command.run', () => ({ text: '' }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: / 2 / }))?.text).toContain('2')
+  await ui.unmount()
+
+  const answer = await $.command.run({ command: 'chat-pins', args: 'open 2' } as never)
+  expect(JSON.stringify(answer)).toContain('https://example.com/older')
+  expect(opened.join()).toContain('https://example.com/older')
 })

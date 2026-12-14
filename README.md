@@ -5,7 +5,7 @@ A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long 
 - **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads or the chat is resumed.
 - **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. Until Claude Code names the chat, the title is its first prompt.
 - **Compaction indicator.** `⟳ summarizing…` in the pane, the row above the prompt and the status line while the conversation is being summarized, then the time of the last summary.
-- **The whole todo list.** Every item from `TodoWrite` or the Task tools, with `✓` done, `▶` in progress, `○` pending, and `done/total` above the prompt.
+- **The whole todo list.** Every item from Claude Code's own todo tools (`TodoWrite` or the Task tools), with `✓` done, `▶` in progress, `○` pending. Where a session has neither, the mod gives Claude a `todos` tool of its own that writes the same list.
 - **Reminders with a chime.** Ask Claude "remind me…" in any language: it saves the reminder through the mod's `remind` tool. The reminder plays a chime and shows up at the next start of Claude Code, or at a given time if a session is running then. Press `✓` next to it in the pane to dismiss it.
 
 On a wide pane links sit on the left and reminders and todos on the right; on a narrow one they stack.
@@ -35,6 +35,7 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 | Command | What it does |
 | --- | --- |
 | `/chat-pins` | Opens the pane |
+| `/chat-pins open N` | Opens link number N from the pane in your browser |
 | `/chat-pins links` | Prints every pinned link (the pane shows the newest 15) |
 | `/chat-pins clear` | Unpins all links; they stay unpinned after a reload |
 | `/chat-pins done` | Removes reminders that have already rung |
@@ -42,6 +43,7 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 ## Notes
 
 - The pane opens by itself where the terminal is wide enough for a side pane; otherwise run `/chat-pins`. The row above the prompt is always there.
+- Links are drawn as terminal hyperlinks: click them in terminals that support OSC 8 links (iTerm2, Ghostty, kitty, WezTerm, VS Code). Elsewhere, such as Apple's Terminal, use `/chat-pins open N`.
 - The chime plays with `afplay`, so it sounds on macOS only. Elsewhere the reminder still shows.
 - Reminders are kept across sessions by Claude Code's plugin store on your machine. Links and todos are kept with the conversation, so `/resume` brings them back.
 - The mod makes no network requests.
