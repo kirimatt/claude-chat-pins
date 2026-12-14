@@ -686,7 +686,7 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
 
-    const label = e.trigger === 'precompute' ? 'summary in the background…' : 'summarizing…'
+    const label = e.trigger === 'precompute' ? 'compacting in the background…' : 'compacting…'
     await update($, compaction, now => ({ ...now, isRunning: true, trigger: e.trigger }))
     $.ui.status(`⟳ ${label}`)
     const pinned = await read($, pins)
@@ -833,7 +833,7 @@ export const register: Register = on => {
       <Box>
         <Text wrap="truncate">
           <Text bold>{name.text === '' ? 'Untitled chat' : name.text}</Text>
-          {job.isRunning && <Text color="yellow">{'  ⟳ summarizing…'}</Text>}
+          {job.isRunning && <Text color="yellow">{'  ⟳ compacting…'}</Text>}
           {!job.isRunning && fill.percent !== undefined && (
             <Text color={fillColor(fill.percent)} dimColor={fillColor(fill.percent) === undefined}>
               {`  context ${fill.percent}%`}
@@ -864,38 +864,45 @@ export const register: Register = on => {
     const pinned = await read($, pins)
     const fill = await read($, context)
 
-    // The head: the title takes what the status on its right leaves.
-    const status = job.isRunning
-      ? job.trigger === 'precompute'
-        ? '⟳ summary in the background…'
-        : '⟳ summarizing…'
-      : [
-          job.finishedAt !== undefined ? `summary ${clock(job.finishedAt)}` : '',
-          fill.percent !== undefined ? `context ${bar(fill.percent, 10)} ${fill.percent}%` : '',
-        ]
-          .filter(Boolean)
-          .join('  ')
+    // The head: the status, its bar as long as the room it gets allows.
+    const statusIn = (room: number): string => {
+      if (job.isRunning) return job.trigger === 'precompute' ? '⟳ compacting in the background…' : '⟳ compacting…'
+      const done = job.finishedAt !== undefined ? `compacted ${clock(job.finishedAt)}` : ''
+      if (fill.percent === undefined) return done
+      const words = `${done === '' ? '' : `${done}  `}context  ${fill.percent}%`
+      const cells = Math.max(0, Math.min(10, room - words.length))
+
+      return cells < 3
+        ? `${done === '' ? '' : `${done}  `}context ${fill.percent}%`
+        : `${done === '' ? '' : `${done}  `}context ${bar(fill.percent, cells)} ${fill.percent}%`
+    }
     const statusColor = job.isRunning
       ? 'yellow'
       : fill.percent !== undefined
         ? fillColor(fill.percent)
         : undefined
-    const head = (
-      <Box flexDirection="row" columnGap={2}>
-        <Box flexGrow={1} flexShrink={1}>
-          <Text bold wrap="truncate-end">
-            {name.text === '' ? 'Untitled chat' : name.text}
-          </Text>
-        </Box>
-        {status !== '' && (
-          <Box flexShrink={0}>
-            <Text wrap="truncate-end" color={statusColor} dimColor={statusColor === undefined}>
-              {status}
+    // `under`: the width of the last column, the status set flush over it;
+    // absent, the status sits on the right of one column.
+    const headOver = (under?: number, gap = 2) => {
+      const status = statusIn(under ?? 40)
+
+      return (
+        <Box flexDirection="row" columnGap={gap}>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text bold wrap="truncate-end">
+              {name.text === '' ? 'Untitled chat' : name.text}
             </Text>
           </Box>
-        )}
-      </Box>
-    )
+          {(status !== '' || under !== undefined) && (
+            <Box flexShrink={0} width={under}>
+              <Text wrap="truncate-end" color={statusColor} dimColor={statusColor === undefined}>
+                {status}
+              </Text>
+            </Box>
+          )}
+        </Box>
+      )
+    }
 
     // Each section: a header and its rows, most important first. A column
     // gives every section its header and one row, then the rest in order.
@@ -916,7 +923,9 @@ export const register: Register = on => {
       key: one.url,
       draw: (columns: number) => {
         const mark = `${String(i + 1).padStart(2)} ${one.from === 'user' ? '›' : '‹'} `
-        const label = cut(one.url, columns - mark.length)
+        const room = columns - mark.length
+        // Cut, it drops its scheme too, so no terminal takes the part for a URL.
+        const label = one.url.length <= room ? one.url : cut(one.url.replace(/^https?:\/\/(www\.)?/, ''), room)
 
         // A cut address is no link: a click would open the whole URL from a part
         // of it. It is opened with `/chat-pins open N`.
@@ -1052,14 +1061,15 @@ export const register: Register = on => {
       const hasPins = pinned.length > 0
       const parts = hasPins ? 3 : 2
       const share = Math.floor((width - gap * (parts - 1)) / parts)
+      const last = width - share * (parts - 1) - gap * (parts - 1)
 
       return (
         <Box flexDirection="column">
-          {head}
+          {headOver(last, gap)}
           <Box flexDirection="row" columnGap={gap}>
             {hasPins && column([sections.pins], body, share)}
             {column([sections.links], body, share)}
-            {column(work, body, width - share * (parts - 1) - gap * (parts - 1))}
+            {column(work, body, last)}
           </Box>
         </Box>
       )
@@ -1067,7 +1077,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        {head}
+        {headOver()}
         {column([...(pinned.length > 0 ? [sections.pins] : []), sections.links, ...work], body, width)}
       </Box>
     )

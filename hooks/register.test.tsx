@@ -241,7 +241,8 @@ test('a link cut to fit is plain text, opened by its number', async ($, on) => {
 
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 60 } })
   expect((await ui.findAll({ type: 'Link' })).map(one => one.props.href)).toEqual(['https://ex.io/a'])
-  expect((await ui.find({ type: 'Text', text: /^https:\/\/example\.com\/a\/very.*…$/ }))).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^example\.com\/a\/very.*…$/ }))).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^https:\/\/example\.com/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -425,6 +426,24 @@ test('a compaction is told to keep the pins', async ($, on) => {
 
   expect(told).toContain('focus on the mod')
   expect(told).toContain('- Repo is public')
+
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  expect((await ui.find({ type: 'Text', text: /compacted/ }))?.text).toMatch(/^compacted \d\d:\d\d {2}context /)
+  await ui.unmount()
+})
+
+test('the status stands over the last column, flush with its header', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.run({ tool: 'mcp__chat-pins__pin', text: 'Repo is public' } as never)
+
+  // 160 columns, gaps of 3: shares of 51, the last 52 wide.
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 160 } })
+  const status = await ui.find({ type: 'Text', text: /context/ })
+  const box = await ui.find({ type: 'Box', where: (one: { props: { width?: number }; children?: unknown[] }) => one.props.width === 52 } as never)
+  expect(status).toBeDefined()
+  expect(box).toBeDefined()
+  await ui.unmount()
 })
 
 test('the head shows how full the context is', async ($, on) => {
