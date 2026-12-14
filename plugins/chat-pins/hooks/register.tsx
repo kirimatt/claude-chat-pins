@@ -498,7 +498,7 @@ async function linksCommand(
     // The system's opener, given the one link: nothing else is run.
     let ran
     if (platform === 'macos') ran = await $.process.run(['open', one.url])
-    else if (platform === 'windows') ran = await $.process.run(['cmd', '/c', 'start', '', one.url])
+    else if (platform === 'windows') ran = await $.process.run(['explorer.exe', one.url])
     else ran = await $.process.run(['xdg-open', one.url])
 
     return ran.exitCode === 0 ? `Opened ${one.url}` : `Could not open ${one.url}`

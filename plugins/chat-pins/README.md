@@ -66,7 +66,7 @@ Everything stays on your machine, with one exception you start yourself.
 
 - **Reads** the current conversation through Claude Code: its messages (for links and the first prompt), its todo tool calls, its context usage. It also reads the session's own transcript file, at the path Claude Code gives the mod, and keeps only its `custom-title` and `ai-title` lines: the name Claude Code gave the session. It reads no other file of yours, no settings, keys or environment variables. And it reads the plan file in the project root (`PLAN.md`, `TODO.md` and the like) or the file you name with `/chat-pins plan <path>`.
 - **Keeps** pins, links, todos and the title with the conversation, and reminders in Claude Code's plugin store on your machine. It writes no files.
-- **Runs** one program, only when you ask: `/links open N` hands that one link to your system's opener, `open <url>` on macOS, `cmd /c start "" <url>` on Windows, `xdg-open <url>` elsewhere, so it opens in your browser. Nothing else is ever run.
+- **Runs** one program, only when you ask: `/links open N` hands that one link to your system's opener, `open <url>` on macOS, `explorer.exe <url>` on Windows, `xdg-open <url>` elsewhere, so it opens in your browser. Nothing else is ever run.
 - **Sends** nothing over the network itself and contacts no host. The one exception is `/pins short`: it sends the text of the pins being shortened to Claude (Haiku) through `$.model.complete`, Claude Code's own API client, to the Anthropic API Claude Code already uses, on your account; the cost shows in `/cost`.
 - **Shows** reminders as a toast and, through `$.ui.notify`, as a desktop notification from Claude Code, with the reminder's text.
 - **Hooks**, and what each does:
