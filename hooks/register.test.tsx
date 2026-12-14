@@ -19,11 +19,13 @@ const NOW = Date.parse('2026-12-15T10:00:00Z')
 
 // Each hook here stands for the engine beneath the mod.
 let opened: string[] = []
+const files = new Map<string, { text: string; mtimeMs: number }>()
 let history: { role: 'user' | 'assistant'; text: string; toolUses: [] }[] = []
 
 function engine(on: any, past: typeof history = []) {
   history = past
   opened = []
+  files.clear()
   const store = new Map<string, unknown>()
   on('store.get', (_: unknown, e: { key: string }) => ({ value: store.get(e.key) }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
@@ -41,6 +43,19 @@ function engine(on: any, past: typeof history = []) {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.messages', () => ({ value: history }))
   on('tool.list', () => ({ value: [] }))
+  on('session.root', () => ({ value: '/proj' }))
+  on('fs.stat', (_: unknown, e: { path: string }) => {
+    const file = files.get(e.path)
+    if (!file) throw new Error(`ENOENT: ${e.path}`)
+
+    return { value: { kind: 'file', size: file.text.length, mtimeMs: file.mtimeMs, isLink: false } }
+  })
+  on('fs.read', (_: unknown, e: { path: string }) => {
+    const file = files.get(e.path)
+    if (!file) throw new Error(`ENOENT: ${e.path}`)
+
+    return { value: file.text }
+  })
   on('session.info', () => ({ value: { transcriptPath: '', platform: 'macos' } }))
   on('process.run', (_: unknown, e: unknown) => {
     opened.push(JSON.stringify(e))
@@ -215,4 +230,66 @@ test('/chat-pins open N opens the link numbered N in the pane', async ($, on) =>
   const answer = await $.command.run({ command: 'chat-pins', args: 'open 2' } as never)
   expect(JSON.stringify(answer)).toContain('https://example.com/older')
   expect(opened.join()).toContain('https://example.com/older')
+})
+
+const PLAN_MD = `# Plan
+
+## 1. Core
+- [x] Login over HTTPS
+- [~] Protobuf over TLS
+
+## 2. Client
+- [ ] Inventory screen
+* [ ] Chat window
+
+## 3. Later
+✅ Shipped thing
+- ⬜ Open thing
+
+\`\`\`
+- [ ] not a task, inside a code block
+\`\`\`
+`
+
+test('a PLAN.md in the project root shows as the plan, with its sections', async ($, on) => {
+  engine(on)
+  files.set('/proj/PLAN.md', { text: PLAN_MD, mtimeMs: 1 })
+
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount(PANE)
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  expect(texts.find(text => /^Plan/.test(text))).toContain('2/6')
+  expect(texts.find(text => /^Plan/.test(text))).toContain('PLAN.md')
+  expect(texts).toContain('▶ Protobuf over TLS')
+  expect(texts).toContain('2. Client')
+  expect(texts).toContain('○ Inventory screen')
+  expect(texts).toContain('○ Chat window')
+  expect(texts).toContain('○ Open thing')
+  expect(texts.some(text => /Shipped thing/.test(text))).toBe(false)
+  expect(texts.some(text => /Login over HTTPS/.test(text))).toBe(false)
+  expect(texts.some(text => /not a task/.test(text))).toBe(false)
+  await ui.unmount()
+})
+
+test('/chat-pins plan <path> picks the file, and a change to it shows', async ($, on) => {
+  engine(on)
+  on('command.run', () => ({ text: '' }))
+  files.set('/proj/notes/roadmap.md', { text: '- [ ] First\n- [ ] Second\n', mtimeMs: 1 })
+
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const answer = await $.command.run({ command: 'chat-pins', args: 'plan notes/roadmap.md' } as never)
+  expect(JSON.stringify(answer)).toContain('0/2')
+
+  files.set('/proj/notes/roadmap.md', { text: '- [x] First\n- [ ] Second\n', mtimeMs: 2 })
+  const again = await $.command.run({ command: 'chat-pins', args: 'plan' } as never)
+  expect(JSON.stringify(again)).toContain('1/2')
+
+  const ui = await $.ui.mount(PANE)
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  expect(texts.find(text => /^Plan/.test(text))).toContain('notes/roadmap.md')
+  await ui.unmount()
+
+  const off = await $.command.run({ command: 'chat-pins', args: 'plan off' } as never)
+  expect(JSON.stringify(off)).toContain('Plan hidden')
 })

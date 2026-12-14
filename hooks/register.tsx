@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, Register } from 'claude-code'
 
-import type { ChatTitle, Compaction, PinnedLink, Reminder, Todo, TodoStatus } from '../types'
+import type { ChatTitle, Compaction, PinnedLink, Plan, PlanItem, Reminder, Todo, TodoStatus } from '../types'
 
 const PANE = 'chat-pins'
 const PANE_TITLE = 'Chat'
@@ -37,6 +37,22 @@ const compaction = atom(
 const reminders = atom({ plugin: 'chat-pins', key: 'reminders' } as const, [] as Reminder[], {
   shape: 'reminders-1',
 })
+// The plan file: '' finds one by name in the project root, 'off' shows none,
+// anything else is the path the person gave.
+const planPath = atom({ plugin: 'chat-pins', key: 'planPath' } as const, '', {
+  shape: 'planPath-1',
+})
+const plan = atom(
+  { plugin: 'chat-pins', key: 'plan' } as const,
+  { path: null, name: '', mtimeMs: 0, items: [] } as Plan,
+  { shape: 'plan-1' },
+)
+const PLAN_NAMES = ['PLAN.md', 'plan.md', 'TODO.md', 'todo.md', 'TODO', 'docs/PLAN.md', 'docs/TODO.md']
+const PLAN_SHOWN = 10
+const CHECKBOX = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX~\/-])\]\s+(.+?)\s*$/
+const MARKED = /^\s*(?:[-*+]\s+)?(✅|✔️|✔|✓|☑️|☑|☐|⬜|🔲|🔄|⏳)\s+(.+?)\s*$/u
+const HEADING = /^#{1,6}\s+(.+?)\s*#*\s*$/
+
 const STORE_KEY = 'reminders'
 const TOOL = 'remind'
 const TODO_TOOL = 'todos'
@@ -90,6 +106,48 @@ function cut(text: string, width: number): string {
   return text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text
 }
 
+// Markdown task items: `[ ]` pending, `[x]` done, `[~]`, `[/]` or `[-]` in
+// progress; also lines marked ✅ ✓ (done), ☐ ⬜ (open), 🔄 ⏳ (under way).
+// The heading above an item names its section.
+function parsePlan(text: string): PlanItem[] {
+  const items: PlanItem[] = []
+  let section: string | undefined
+  let fence = false
+  for (const line of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence
+    if (fence) continue
+    const heading = HEADING.exec(line)
+    if (heading) {
+      section = heading[1] ?? section
+      continue
+    }
+    const box = CHECKBOX.exec(line)
+    if (box) {
+      const mark = box[1]
+      const status: TodoStatus =
+        mark === 'x' || mark === 'X' ? 'completed' : mark === ' ' ? 'pending' : 'in_progress'
+      items.push({ text: box[2] ?? '', status, section })
+      continue
+    }
+    const marked = MARKED.exec(line)
+    if (marked) {
+      const mark = marked[1] ?? ''
+      const status: TodoStatus = ['☐', '⬜', '🔲'].includes(mark)
+        ? 'pending'
+        : ['🔄', '⏳'].includes(mark)
+          ? 'in_progress'
+          : 'completed'
+      items.push({ text: marked[2] ?? '', status, section })
+    }
+  }
+
+  return items
+}
+
+function isAbsolute(path: string): boolean {
+  return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)
+}
+
 const MARK: Record<TodoStatus, string> = { completed: '✓', in_progress: '▶', pending: '○' }
 
 async function loadReminders($: Engine): Promise<Reminder[]> {
@@ -128,13 +186,42 @@ async function pin($: Engine, found: PinnedLink[]): Promise<void> {
   )
 }
 
+type PlanEngine = Pick<CoreEngineInterface, 'state' | 'fs' | 'session'>
+
+// Finds the plan file and reads it again when it changed on disk.
+async function refreshPlan($: PlanEngine): Promise<void> {
+  const chosen = await read($, planPath)
+  const now = await read($, plan)
+  if (chosen === 'off') {
+    if (now.path !== null) await update($, plan, () => ({ path: null, name: '', mtimeMs: 0, items: [] }))
+
+    return
+  }
+
+  const root = await $.session.root()
+  const candidates =
+    chosen !== '' ? [isAbsolute(chosen) ? chosen : `${root}/${chosen}`] : PLAN_NAMES.map(name => `${root}/${name}`)
+  for (const path of candidates) {
+    const stat = await $.fs.stat(path).catch(() => null)
+    if (!stat || stat.kind !== 'file') continue
+    if (now.path === path && now.mtimeMs === stat.mtimeMs) return
+
+    const text = await $.fs.read(path)
+    const name = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path
+    await update($, plan, () => ({ path, name, mtimeMs: stat.mtimeMs, items: parsePlan(text) }))
+
+    return
+  }
+  if (now.path !== null) await update($, plan, () => ({ path: null, name: '', mtimeMs: 0, items: [] }))
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'chat-pins',
       description:
-        'Pane with the chat title, compaction, todos, links and reminders. open N: open link N; links: every link; clear: unpin links; done: drop reminders that rang',
-      argumentHint: '[open N|links|clear|done]',
+        'Pane with the chat title, compaction, todos, plan, links and reminders. open N: open link N; links: every link; clear: unpin links; done: drop reminders that rang; plan <path|auto|off>: which plan file to show',
+      argumentHint: '[open N|links|clear|done|plan <path|auto|off>]',
     })
     await $.tool.register({
       name: TOOL,
@@ -216,6 +303,9 @@ export const register: Register = on => {
         )
       }
     }
+
+    await refreshPlan($).catch(() => undefined)
+    $.clock.every(5_000, () => refreshPlan($).catch(() => undefined))
 
     // Due reminders ring at start; the rest wait for their time.
     const now = await $.clock.now()
@@ -315,6 +405,28 @@ export const register: Register = on => {
       const ran = await $.process.run(argv)
 
       return { text: ran.exitCode === 0 ? `Opened ${one.url}` : `Could not open ${one.url}` }
+    }
+    const planArg = /^plan(?:\s+(.+))?$/.exec(arg)
+    if (planArg) {
+      const asked = planArg[1]?.trim()
+      if (asked !== undefined) {
+        await update($, planPath, () => (asked === 'auto' ? '' : asked), { lasts: 'transcript' })
+      }
+      await refreshPlan($)
+      const shown = await read($, plan)
+      const chosen = await read($, planPath)
+      if (chosen === 'off') return { text: 'Plan hidden. /chat-pins plan auto finds one again.' }
+      if (shown.path === null) {
+        return {
+          text:
+            chosen === ''
+              ? `No plan file found in the project root (looked for ${PLAN_NAMES.join(', ')}). /chat-pins plan <path> sets one.`
+              : `No file at ${chosen}.`,
+        }
+      }
+      const done = shown.items.filter(one => one.status === 'completed').length
+
+      return { text: `Plan: ${shown.path}, ${done}/${shown.items.length} done.` }
     }
     if (arg === 'links') {
       const all = await read($, links)
@@ -540,6 +652,7 @@ export const register: Register = on => {
     const list = await read($, todos)
     const pinned = await read($, links)
     const notes = await read($, reminders)
+    const planned = await read($, plan)
     const done = list.filter(one => one.status === 'completed').length
 
     // Side by side: links take half the width, todos and reminders the rest.
@@ -607,6 +720,38 @@ export const register: Register = on => {
       </Box>
     )
 
+    const planDone = planned.items.filter(one => one.status === 'completed').length
+    const planNext = [
+      ...planned.items.filter(one => one.status === 'in_progress'),
+      ...planned.items.filter(one => one.status === 'pending'),
+    ]
+    const planSection = planned.path !== null && (
+      <Box flexDirection="column">
+        <Text bold wrap="truncate-end">
+          Plan {planned.items.length > 0 ? `${planDone}/${planned.items.length} ` : ''}
+          <Text dimColor>{planned.name}</Text>
+        </Text>
+        {planned.items.length === 0 && <Text dimColor>no checkboxes in it</Text>}
+        {planned.items.length > 0 && planNext.length === 0 && <Text dimColor>all done ✓</Text>}
+        {planNext.slice(0, PLAN_SHOWN).map((one, i) => {
+          const before = i === 0 ? undefined : planNext[i - 1]?.section
+          const isNewSection = one.section !== undefined && one.section !== before
+
+          return (
+            <Box flexDirection="column">
+              {isNewSection && <Text dimColor wrap="truncate-end">{one.section}</Text>}
+              <Text wrap="wrap" color={one.status === 'in_progress' ? 'cyan' : undefined}>
+                {MARK[one.status]} {one.text}
+              </Text>
+            </Box>
+          )
+        })}
+        {planNext.length > PLAN_SHOWN && (
+          <Text dimColor>{planNext.length - PLAN_SHOWN} more open</Text>
+        )}
+      </Box>
+    )
+
     const reminderSection = notes.length > 0 && (
       <Box flexDirection="column">
         <Text bold>Reminders</Text>
@@ -640,6 +785,7 @@ export const register: Register = on => {
             <Box flexDirection="column" width={restColumns} rowGap={1}>
               {reminderSection}
               {todoSection}
+              {planSection}
             </Box>
           </Box>
         </Box>
@@ -652,6 +798,7 @@ export const register: Register = on => {
         {linkSection}
         {reminderSection}
         {todoSection}
+        {planSection}
       </Box>
     )
   })

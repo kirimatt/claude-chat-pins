@@ -4,6 +4,16 @@ export type TodoStatus = 'pending' | 'in_progress' | 'completed'
 
 export type Todo = { id: string; text: string; active?: string; status: TodoStatus }
 
+export type PlanItem = { text: string; status: TodoStatus; section?: string }
+
+export type Plan = {
+  // Absolute path of the file read, or null when there is none.
+  path: string | null
+  name: string
+  mtimeMs: number
+  items: PlanItem[]
+}
+
 export type ChatTitle = { text: string; isGuess: boolean }
 
 export type Reminder = {
@@ -30,6 +40,8 @@ declare module 'claude-code' {
       compaction: Shaped<Compaction>
       reminders: Shaped<Reminder[]>
       cleared: Shaped<string[]>
+      planPath: Shaped<string>
+      plan: Shaped<Plan>
     }
   }
 }

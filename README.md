@@ -6,6 +6,7 @@ A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long 
 - **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. Until Claude Code names the chat, the title is its first prompt.
 - **Compaction indicator.** `⟳ summarizing…` in the pane, the row above the prompt and the status line while the conversation is being summarized, then the time of the last summary.
 - **The whole todo list.** Every item from Claude Code's own todo tools (`TodoWrite` or the Task tools), with `✓` done, `▶` in progress, `○` pending. Where a session has neither, the mod gives Claude a `todos` tool of its own that writes the same list.
+- **The plan file.** A `PLAN.md` or `TODO.md` in the project root (or any file you name) shows as a plan: progress, then what is under way and the next open items under their headings. Items are markdown task lines, `- [ ]` open, `- [x]` done, `- [~]` under way; lines marked ✅ ✓ ☐ ⬜ count too. It follows the file as it changes.
 - **Reminders with a chime.** Ask Claude "remind me…" in any language: it saves the reminder through the mod's `remind` tool. The reminder plays a chime and shows up at the next start of Claude Code, or at a given time if a session is running then. Press `✓` next to it in the pane to dismiss it.
 
 On a wide pane links sit on the left and reminders and todos on the right; on a narrow one they stack.
@@ -36,6 +37,9 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 | --- | --- |
 | `/chat-pins` | Opens the pane |
 | `/chat-pins open N` | Opens link number N from the pane in your browser |
+| `/chat-pins plan` | Says which plan file is shown |
+| `/chat-pins plan <path>` | Shows that file as the plan, relative to the project root or absolute |
+| `/chat-pins plan auto` / `off` | Finds `PLAN.md` / `TODO.md` again, or hides the plan |
 | `/chat-pins links` | Prints every pinned link (the pane shows the newest 15) |
 | `/chat-pins clear` | Unpins all links; they stay unpinned after a reload |
 | `/chat-pins done` | Removes reminders that have already rung |
