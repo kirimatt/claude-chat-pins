@@ -493,6 +493,56 @@ test('/pins adds, moves, edits, removes and has Claude shorten', async ($, on) =
   expect(await run('')).toContain('/pins: list')
 })
 
+test('/todos adds, moves, edits, marks, removes; short changes the pane alone', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }))
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'Check the pane', usage: {} as never, model: 'haiku' } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const long = 'Check every column of the pane at 200, 150 and 110 columns before handing it over'
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [
+      { content: 'Write it', status: 'completed', activeForm: 'Writing it' },
+      { content: long, status: 'pending', activeForm: long },
+      { content: 'Ship', status: 'in_progress', activeForm: 'Shipping' },
+    ],
+  })
+  const run = async (args: string) => (await $.command.run({ command: 'todos', args } as never)).text
+
+  expect(await run('list')).toContain(`1. ▶ Shipping\n2. ○ ${long}\n3. ✓ Write it`)
+  expect(await run('add Tag a release')).toBe(`1. ▶ Shipping\n2. ○ ${long}\n3. ○ Tag a release\n4. ✓ Write it`)
+  expect(await run('mv 3 2')).toBe(`1. ▶ Shipping\n2. ○ Tag a release\n3. ○ ${long}\n4. ✓ Write it`)
+  expect(await run('done 1')).toBe(`1. ○ Tag a release\n2. ○ ${long}\n3. ✓ Ship\n4. ✓ Write it`)
+  expect(await run('edit 3 Ship it')).toBe(`1. ○ Tag a release\n2. ○ ${long}\n3. ✓ Ship it\n4. ✓ Write it`)
+  expect(await run('start 2')).toBe(`1. ▶ ${long}\n2. ○ Tag a release\n3. ✓ Ship it\n4. ✓ Write it`)
+  expect(await run('rm 4')).toBe(`1. ▶ ${long}\n2. ○ Tag a release\n3. ✓ Ship it`)
+  expect(await run('short')).toContain('1. ▶ Check the pane')
+  expect(await run('rm 9')).toBe('No todo 9: there are 3.')
+
+  // Shortened in the pane; the list itself keeps the words, so Claude writing
+  // it again keeps the short form.
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: /Check the pane/ }))?.text).toContain('▶')
+  await ui.unmount()
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: long, status: 'in_progress', activeForm: long }] })
+  expect(await run('')).toContain('1. ▶ Check the pane')
+  expect(await run('full')).toBe(`1. ▶ ${long}`)
+})
+
+test('Claude manages pins and todos through its tool', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const manage = async (list: string, command: string) =>
+    await $.tool.run({ tool: 'mcp__chat-pins__manage', list, command } as never)
+
+  await manage('pins', 'add Repo is public')
+  await manage('pins', 'add Licence MIT')
+  expect((await manage('pins', 'mv 2 1')).result).toBe('1. Licence MIT\n2. Repo is public')
+  await manage('todos', 'add Write tests')
+  expect((await manage('todos', 'start 1')).result).toBe('1. ▶ Write tests')
+  expect((await manage('nope', 'list')).deny).toBe('list must be "pins" or "todos"')
+})
+
 test('/links lists every link newest first, or grouped by host', async ($, on) => {
   engine(on, [
     { role: 'assistant', text: 'https://github.com/a/one https://www.example.com/x https://github.com/b/two', toolUses: [] },
@@ -596,6 +646,48 @@ test('a pane 9 rows high fits every column into its rows', async ($, on) => {
   // The head is one row: the context meter shares it with the title.
   expect(texts.filter(text => /context/.test(text)).length).toBe(1)
   await ui.unmount()
+})
+
+test('todos show whole: under way on top, next under it, done only in lines left over', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const long = 'Переписываю раскладку панели так, чтобы каждый пункт был виден целиком, с переносом строк'
+  await $.tool.call({
+    tool: 'TodoWrite',
+    todos: [
+      { content: 'Done one', status: 'completed', activeForm: 'x' },
+      { content: 'Next A', status: 'pending', activeForm: 'x' },
+      { content: 'Rewrite', status: 'in_progress', activeForm: long },
+      { content: 'Done two', status: 'completed', activeForm: 'x' },
+      { content: 'Next B', status: 'pending', activeForm: 'x' },
+      { content: 'Next C', status: 'pending', activeForm: 'x' },
+      { content: 'Next D', status: 'pending', activeForm: 'x' },
+    ],
+  })
+
+  // 120 columns, no pins: a todo column of 59; 7 rows: 6 under the head.
+  const small = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120, scroll: { bodyRows: 7 } } as never })
+  const texts = (await small.findAll({ type: 'Text' })).map(one => one.text)
+  const at = texts.findIndex(text => text.startsWith('▶ Переписываю'))
+  expect(at).toBeGreaterThan(-1)
+  expect(texts.join('\n')).toContain('с переносом строк')
+  expect(texts.join('\n')).not.toContain('…')
+  expect(texts.indexOf('○ Next A')).toBeGreaterThan(at)
+  expect(texts).toContain('○ Next B')
+  expect(texts).not.toContain('○ Next C')
+  // Only what is left to do and not seen counts; the done ones are not shown.
+  expect(texts).toContain('+2 more')
+  expect(texts.some(text => /Done/.test(text))).toBe(false)
+  await small.unmount()
+
+  // With room, the done ones fill the lines under the open ones.
+  const big = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120, scroll: { bodyRows: 20 } } as never })
+  const all = (await big.findAll({ type: 'Text' })).map(one => one.text)
+  expect(all.indexOf('○ Next D')).toBeLessThan(all.indexOf('✓ Done one'))
+  expect(all).toContain('✓ Done two')
+  expect(all.some(text => /more/.test(text))).toBe(false)
+  await big.unmount()
 })
 
 test('a todo list all done still shows, as one row', async ($, on) => {

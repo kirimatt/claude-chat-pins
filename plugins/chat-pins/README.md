@@ -7,7 +7,7 @@ A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long 
 - **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Each link is listed once: named again, it moves to the top. Addresses that differ only in `http`/`https`, `www.`, a trailing slash or letter case count as one link. Links already in the chat are picked up when the mod loads or the chat is resumed. `/links` prints them all, newest first, and `/links hosts` grouped by host, with the pane's numbers.
 - **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. The title is the name Claude Code gives the session, as `/resume` lists it: yours from `/rename`, else its own. Until there is one, it is the chat's first prompt.
 - **Compaction indicator.** `⟳ compacting…` in the pane, the row above the prompt and the status line while the conversation is being compacted, then `compacted HH:MM`, the time of the last compaction.
-- **The whole todo list.** Every item from Claude Code's own todo tools (`TodoWrite` or the Task tools), with `✓` done, `▶` in progress, `○` pending. Where a session has neither, the mod gives Claude a `todos` tool of its own that writes the same list.
+- **The whole todo list.** Every item from Claude Code's own todo tools (`TodoWrite` or the Task tools), each shown whole, wrapped like pins: what is under way on top (`▶`), what comes next under it (`○`), done ones (`✓`) only in lines left over. `+N more` counts the open ones out of sight. `/todos` changes the list, and Claude can change pins and todos itself with its `manage` tool. Where a session has neither, the mod gives Claude a `todos` tool of its own that writes the same list.
 - **The plan file.** A `PLAN.md` or `TODO.md` in the project root (or any file you name) shows as a plan: progress, then what is under way and the next open items under their headings. Items are markdown task lines, `- [ ]` open, `- [x]` done, `- [~]` under way; lines marked ✅ ✓ ☐ ⬜ count too. It follows the file as it changes.
 - **Reminders with a chime.** Ask Claude "remind me…" in any language: it saves the reminder through the mod's `remind` tool. The reminder plays a chime and shows up at the next start of Claude Code, or at a given time if a session is running then. Press `✓` next to it in the pane to dismiss it.
 
@@ -44,6 +44,11 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 | `/pins mv N M` | Moves pin N to place M |
 | `/pins edit N <text>` | Rewrites pin N |
 | `/pins short [N]` | Claude (Haiku, on your own account, counted in `/cost`) shortens pin N, or every pin over 60 characters |
+| `/todos` | Lists the todos, numbered as in the pane |
+| `/todos add <text>` | Adds a todo, to do next |
+| `/todos rm N` / `mv N M` / `edit N <text>` | Removes, moves or rewrites todo N |
+| `/todos start N` / `done N` / `undo N` | Marks todo N under way, done, or open again |
+| `/todos short [N]` / `full [N]` | Claude (Haiku) shortens todo N, or every one over 60 characters, in the pane only; `full` shows it whole again. The step Claude works on keeps its words |
 | `/links` | Prints every link, newest first, numbered as in the pane |
 | `/links hosts` | Prints every link grouped by host, hosts with most links first |
 | `/links open N` | Opens link number N in your browser (also `/chat-pins open N`) |
@@ -67,18 +72,18 @@ Everything stays on your machine, with one exception you start yourself.
 - **Reads** the current conversation through Claude Code: its messages (for links and the first prompt), its todo tool calls, its context usage. It also reads the session's own transcript file, at the path Claude Code gives the mod, and keeps only its `custom-title` and `ai-title` lines: the name Claude Code gave the session. It reads no other file of yours, no settings, keys or environment variables. And it reads the plan file in the project root (`PLAN.md`, `TODO.md` and the like) or the file you name with `/chat-pins plan <path>`.
 - **Keeps** pins, links, todos and the title with the conversation, and reminders in Claude Code's plugin store on your machine. It writes no files.
 - **Runs** one program, only when you ask: `/links open N` hands that one link to your system's opener, `open <url>` on macOS, `explorer.exe <url>` on Windows, `xdg-open <url>` elsewhere, so it opens in your browser. Nothing else is ever run.
-- **Sends** nothing over the network itself and contacts no host. The one exception is `/pins short`: it sends the text of the pins being shortened to Claude (Haiku) through `$.model.complete`, Claude Code's own API client, to the Anthropic API Claude Code already uses, on your account; the cost shows in `/cost`.
+- **Sends** nothing over the network itself and contacts no host. The exceptions are `/pins short` and `/todos short`: they send the text of the pins or todos being shortened to Claude (Haiku) through `$.model.complete`, Claude Code's own API client, to the Anthropic API Claude Code already uses, on your account; the cost shows in `/cost`.
 - **Shows** reminders as a toast and, through `$.ui.notify`, as a desktop notification from Claude Code, with the reminder's text.
 - **Hooks**, and what each does:
-  - `command.run`, on its own three commands only (`chat-pins`, `pins`, `links`): answers them. It does not touch any other command.
+  - `command.run`, on its own four commands only (`chat-pins`, `pins`, `todos`, `links`): answers them. It does not touch any other command.
   - `classic.SessionStart` and `classic.UserPromptSubmit`: reads `session_title`, the name Claude Code gives the chat, and passes the event on unchanged. It changes no settings, instructions, hooks or tool descriptions.
   - `session.compact`: adds one line to the compaction's instructions asking it to keep the pins word for word, then lets the compaction run.
   - `session.append`: reads each new prompt and reply for links; the row is stored unchanged.
   - `tool.call` on `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList`: reads the todo list from the call and its result; the call runs unchanged.
-  - `tool.run` on its own `pin`, `remind` and `todos` tools: runs them.
+  - `tool.run` on its own `pin`, `remind`, `manage` and `todos` tools: runs them.
   - `turn.complete`: refreshes the context meter and the session name.
   - `ui.render` for its own pane and the row above the prompt, and `ui.open` / `ui.close` of its own pane: draws them.
-- **Adds** three tools Claude can call in this chat (`pin`, `remind`, and `todos` where Claude Code has no todo tool of its own) and the commands `/chat-pins`, `/pins` and `/links`. It changes no settings or permissions.
+- **Adds** tools Claude can call in this chat (`pin`, `remind`, `manage` for pins and todos, and `todos` where Claude Code has no todo tool of its own) and the commands `/chat-pins`, `/pins`, `/todos` and `/links`. It changes no settings or permissions.
 
 ## Development
 

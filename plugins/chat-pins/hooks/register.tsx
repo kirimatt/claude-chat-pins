@@ -33,6 +33,11 @@ const cleared = atom({ plugin: 'chat-pins', key: 'cleared' } as const, [] as str
 const todos = atom({ plugin: 'chat-pins', key: 'todos' } as const, [] as Todo[], {
   shape: 'todos-1',
 })
+// Shorter wording for todos, for the pane alone, by the text they replace: it
+// outlives Claude writing its list again with the same steps.
+const todoShorts = atom({ plugin: 'chat-pins', key: 'todoShorts' } as const, {} as Record<string, string>, {
+  shape: 'todo-shorts-1',
+})
 const title = atom(
   { plugin: 'chat-pins', key: 'title' } as const,
   { text: '', isGuess: true } as ChatTitle,
@@ -75,6 +80,7 @@ const context = atom({ plugin: 'chat-pins', key: 'context' } as const, {} as Con
 const STORE_KEY = 'reminders'
 const TOOL = 'remind'
 const TODO_TOOL = 'todos'
+const MANAGE_TOOL = 'manage'
 // The reminder chime: three bell notes, made here as a 16-bit PCM WAV so the
 // mod ships no sound file.
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -410,12 +416,13 @@ const LONG_PIN = 60
 async function shorten(
   $: Pick<CoreEngineInterface, 'model'>,
   text: string,
+  what = 'a note pinned in a chat',
 ): Promise<string | undefined> {
   const reply = await $.model.complete({
     model: 'haiku',
     maxTokens: 200,
     system:
-      'You shorten a note pinned in a chat. Keep its meaning, names, numbers and links; ' +
+      `You shorten ${what}. Keep its meaning, names, numbers and links; ` +
       'write it in the language it is in; drop filler. Answer with the shortened note alone, one line.',
     prompt: text,
   })
@@ -494,6 +501,119 @@ async function pinCommand(
   }
 
   return PIN_HELP
+}
+
+
+const TODO_HELP =
+  '/todos: list · add <text> · rm N · mv N M · edit N <text> · start N · done N · undo N · ' +
+  'short [N]: Claude shortens todo N, or every long one, in the pane only · full [N]: show it whole again'
+const TODO_ORDER: Record<TodoStatus, number> = { in_progress: 0, pending: 1, completed: 2 }
+
+// The todos in the pane's order: under way, next, done. Numbers are these.
+function inPaneOrder(list: Todo[]): Todo[] {
+  return [...list].sort((a, b) => TODO_ORDER[a.status] - TODO_ORDER[b.status])
+}
+
+// What the pane shows of a todo, before any shortening.
+function todoText(one: Todo): string {
+  return one.status === 'in_progress' ? (one.active ?? one.text) : one.text
+}
+
+// What `/todos` does, and the model's `manage` tool on todos. Claude's own
+// todo tools write the list again whole: a change made here lasts until then,
+// but a shortening stays while the step keeps its words.
+async function todoCommand(
+  $: Pick<CoreEngineInterface, 'state' | 'clock' | 'model'>,
+  arg: string,
+): Promise<string> {
+  const all = inPaneOrder(await read($, todos))
+  const shorts = await read($, todoShorts)
+  const shown = (one: Todo, now = shorts) => now[todoText(one)] ?? todoText(one)
+  const numbered = (list: Todo[], now = shorts) =>
+    list.map((one, i) => `${i + 1}. ${MARK[one.status]} ${shown(one, now)}`).join('\n')
+  const at = (n: string | undefined) => all[Number(n) - 1]
+  const none = (n: string | undefined) => `No todo ${n}: there are ${all.length}.`
+  const save = async (list: Todo[]) => {
+    await update($, todos, () => list, { lasts: 'transcript' })
+
+    return numbered(inPaneOrder(list))
+  }
+
+  if (arg === '' || arg === 'list') return all.length === 0 ? `No todos yet.\n${TODO_HELP}` : `${numbered(all)}\n${TODO_HELP}`
+
+  const adding = /^add\s+(.+)$/s.exec(arg)
+  if (adding) {
+    const id = `own-${(await $.clock.now()).toString(36)}-${all.length}`
+
+    return save([...all, { id, text: oneLine(adding[1] ?? '', 300), status: 'pending' }])
+  }
+  const removing = /^(?:rm|del|remove)\s+(\d+)$/.exec(arg)
+  if (removing) {
+    const one = at(removing[1])
+    if (!one) return none(removing[1])
+
+    return save(all.filter(t => t.id !== one.id))
+  }
+  const moving = /^(?:mv|move)\s+(\d+)\s+(\d+)$/.exec(arg)
+  if (moving) {
+    const one = at(moving[1])
+    if (!one) return none(moving[1])
+    const to = Math.min(Math.max(1, Number(moving[2])), all.length)
+    const rest = all.filter(t => t.id !== one.id)
+    // It takes the place, and so the state, of the todo it lands on: under
+    // way, next or done.
+    rest.splice(to - 1, 0, { ...one, status: all[to - 1]!.status })
+
+    return save(rest)
+  }
+  const editing = /^edit\s+(\d+)\s+(.+)$/s.exec(arg)
+  if (editing) {
+    const one = at(editing[1])
+    if (!one) return none(editing[1])
+    const text = oneLine(editing[2] ?? '', 300)
+
+    return save(all.map(t => (t.id === one.id ? { ...t, text, active: undefined } : t)))
+  }
+  const marking = /^(start|done|undo)\s+(\d+)$/.exec(arg)
+  if (marking) {
+    const one = at(marking[2])
+    if (!one) return none(marking[2])
+    const status: TodoStatus = marking[1] === 'start' ? 'in_progress' : marking[1] === 'done' ? 'completed' : 'pending'
+
+    return save(all.map(t => (t.id === one.id ? { ...t, status } : t)))
+  }
+  const shortening = /^(?:short|shorten)(?:\s+(\d+))?$/.exec(arg)
+  if (shortening) {
+    const asked = shortening[1]
+    if (asked !== undefined && !at(asked)) return none(asked)
+    const chosen =
+      asked !== undefined
+        ? [at(asked)!]
+        : all.filter(one => todoText(one).length > LONG_PIN && shorts[todoText(one)] === undefined)
+    if (chosen.length === 0) return `No todo is longer than ${LONG_PIN} characters.`
+    const shorter: Record<string, string> = {}
+    for (const one of chosen) {
+      const short = await shorten($, todoText(one), 'a step of a todo list, as a short imperative')
+      if (short !== undefined) shorter[todoText(one)] = short
+    }
+    if (Object.keys(shorter).length === 0) return 'Claude found nothing to cut.'
+    const now = { ...(await read($, todoShorts)), ...shorter }
+    await update($, todoShorts, () => now, { lasts: 'transcript' })
+
+    return `${numbered(all, now)}\nShortened in the pane only: Claude keeps the full steps.`
+  }
+  const full = /^(?:full|unshort)(?:\s+(\d+))?$/.exec(arg)
+  if (full) {
+    const asked = full[1]
+    if (asked !== undefined && !at(asked)) return none(asked)
+    const keys = asked !== undefined ? [todoText(at(asked)!)] : Object.keys(shorts)
+    const now = Object.fromEntries(Object.entries(shorts).filter(([key]) => !keys.includes(key)))
+    await update($, todoShorts, () => now, { lasts: 'transcript' })
+
+    return numbered(all, now)
+  }
+
+  return TODO_HELP
 }
 
 const LINKS_HELP = '/links: newest first · hosts: grouped by host · open N: open link N'
@@ -607,6 +727,33 @@ export const register: Register = on => {
       name: 'links',
       description: 'Every link of this chat, newest first as in the pane; hosts: grouped by host; open N: open link N',
       argumentHint: '[hosts|open N]',
+    })
+    await $.command.register({
+      name: 'todos',
+      description:
+        'The todo list in the pane: list, add <text>, rm N, mv N M, edit N <text>, start N, done N, undo N, short [N] (pane only), full [N]',
+      argumentHint: '[add <text>|rm N|mv N M|edit N <text>|start N|done N|undo N|short [N]|full [N]]',
+    })
+    await $.tool.register({
+      name: MANAGE_TOOL,
+      title: 'Manage pins and todos',
+      isDeferred: false,
+      description:
+        'Changes the pins or the todo list in the chat-pins pane, as the /pins and /todos commands do. ' +
+        'list: "pins" or "todos". command: list · add <text> · rm N · mv N M · edit N <text> · short [N]; ' +
+        'for todos also start N · done N · undo N · full [N] (short on todos changes the pane only). ' +
+        'N is the number "list" shows. Answers with the list as it is after the change.',
+      whenToUse:
+        'The person asks to remove, move, reword or shorten a pin or a todo in the pane, or to mark a todo; ' +
+        'or a pin made earlier no longer holds.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          list: { type: 'string', enum: ['pins', 'todos'] },
+          command: { type: 'string', description: 'As after /pins or /todos, e.g. "rm 2" or "edit 1 Repo is public".' },
+        },
+        required: ['list', 'command'],
+      },
     })
     await $.command.register({
       name: 'pins',
@@ -880,6 +1027,18 @@ export const register: Register = on => {
 
   on('command.run', { command: 'pins' }, async ($, e) => ({ text: await pinCommand($, e.args.trim()) }))
 
+  on('command.run', { command: 'todos' }, async ($, e) => ({ text: await todoCommand($, e.args.trim()) }))
+
+  on('tool.run', { tool: /^mcp__chat-pins__manage$/ }, async ($, e) => {
+    const list = field(e, 'list')
+    const command = field(e, 'command')
+    if (typeof command !== 'string') return { deny: 'command must be text, as after /pins or /todos' }
+    if (list === 'pins') return { result: await pinCommand($, command.trim()) }
+    if (list === 'todos') return { result: await todoCommand($, command.trim()) }
+
+    return { deny: 'list must be "pins" or "todos"' }
+  })
+
   // The row above the prompt depends on whether the pane is seen.
   on('ui.close', async ($, e, next) => {
     const closed = await next(e)
@@ -1095,6 +1254,7 @@ export const register: Register = on => {
     const name = await read($, title)
     const job = await read($, compaction)
     const list = await read($, todos)
+    const shorts = await read($, todoShorts)
     const pinnedLinks = await read($, links)
     const notes = await read($, reminders)
     const planned = await read($, plan)
@@ -1145,37 +1305,52 @@ export const register: Register = on => {
     // gives every section its header and one row, then the rest in order.
     // `height`: the lines a row takes at a width (one if absent); `draw` gets
     // the lines it may take when fewer.
-    type Row = { key: string; draw: (columns: number, lines?: number) => unknown; height?: (columns: number) => number }
+    // `isFiller`: shown only in lines no other row wants, never cut, and not
+    // counted in "+N more" (done todos).
+    type Row = {
+      key: string
+      draw: (columns: number, lines?: number) => unknown
+      height?: (columns: number) => number
+      isFiller?: boolean
+    }
     // `isKept`: the header stays when there are no rows (Todos all done).
     type Section = { header: string; rows: Row[]; empty?: string; isKept?: boolean }
 
-    // A pin is shown whole, on as many lines as it takes, under its number.
-    const PIN_MARK = 3
-    const pinRows: Row[] = pinned.map((one, i) => ({
-      key: one.id,
-      height: (columns: number) => wrap(one.text, columns - PIN_MARK).length,
+    // A row shown whole, on as many lines as its text takes, under its mark;
+    // given fewer lines, it ends its last one with "…".
+    const wrapped = (
+      key: string,
+      mark: string,
+      text: string,
+      look: { color?: string; dimColor?: boolean } = {},
+    ): Row => ({
+      key,
+      height: (columns: number) => wrap(text, columns - mark.length).length,
       draw: (columns: number, lines?: number) => {
-        const all = wrap(one.text, columns - PIN_MARK)
+        const room = columns - mark.length
+        const all = wrap(text, room)
         const shown = all.slice(0, lines ?? all.length)
         if (shown.length < all.length) {
           const end = shown.length - 1
           const line = shown[end] ?? ''
-          const room = columns - PIN_MARK
           shown[end] = line.length < room ? `${line}…` : `${line.slice(0, room - 1)}…`
         }
 
         return (
           <Box flexDirection="column">
             {shown.map((line, n) => (
-              <Text wrap="truncate-end">
-                <Text dimColor>{n === 0 ? `${String(i + 1).padStart(2)} ` : '   '}</Text>
+              <Text wrap="truncate-end" {...look}>
+                <Text dimColor>{n === 0 ? mark : ' '.repeat(mark.length)}</Text>
                 {line}
               </Text>
             ))}
           </Box>
         )
       },
-    }))
+    })
+
+    // A pin is shown whole, on as many lines as it takes, under its number.
+    const pinRows: Row[] = pinned.map((one, i) => wrapped(one.id, `${String(i + 1).padStart(2)} `, one.text))
     const linkRows: Row[] = [...pinnedLinks].reverse().map((one, i) => ({
       key: one.url,
       draw: (columns: number) => {
@@ -1194,24 +1369,25 @@ export const register: Register = on => {
         )
       },
     }))
-    const order: Record<TodoStatus, number> = { in_progress: 0, pending: 1, completed: 2 }
     const done = list.filter(one => one.status === 'completed').length
     const todoRows: Row[] =
       list.length > 0 && done === list.length
         ? []
-        : [...list]
-            .sort((a, b) => order[a.status] - order[b.status])
+        : inPaneOrder(list)
+            // Whole, as pins are: what runs on top, what comes next under it;
+            // done ones only in lines left over.
             .map(one => ({
-              key: `todo-${one.id}`,
-              draw: () => (
-                <Text
-                  wrap="truncate-end"
-                  dimColor={one.status === 'completed'}
-                  color={one.status === 'in_progress' ? 'cyan' : undefined}
-                >
-                  {MARK[one.status]} {one.status === 'in_progress' ? (one.active ?? one.text) : one.text}
-                </Text>
+              ...wrapped(
+                `todo-${one.id}`,
+                `${MARK[one.status]} `,
+                shorts[todoText(one)] ?? todoText(one),
+                one.status === 'completed'
+                  ? { dimColor: true }
+                  : one.status === 'in_progress'
+                    ? { color: 'cyan' }
+                    : {},
               ),
+              isFiller: one.status === 'completed',
             }))
     const planDone = planned.items.filter(one => one.status === 'completed').length
     const planOpen = [
@@ -1277,29 +1453,36 @@ export const register: Register = on => {
           left -= 1
         }
       })
-      // Then the rest, in order, counted in lines.
+      // Then the rest, in order, counted in lines: first the rows that count,
+      // then, in what is left, the fillers.
       const lines = (row: Row) => Math.max(1, row.height?.(columns) ?? 1)
-      shown.forEach((part, i) => {
-        const want = part.rows.reduce((sum, row) => sum + lines(row), 0) - (take[i] ?? 0)
-        if (want <= 0 || left <= 0) return
-        const extra = Math.min(want, left)
-        take[i] = (take[i] ?? 0) + extra
-        left -= extra
-      })
+      const give = (pick: (row: Row) => boolean) =>
+        shown.forEach((part, i) => {
+          const want = part.rows.filter(pick).reduce((sum, row) => sum + lines(row), 0)
+          const extra = Math.min(want - (take[i] ?? 0), left)
+          if (extra <= 0) return
+          take[i] = (take[i] ?? 0) + extra
+          left -= extra
+        })
+      give(row => row.isFiller !== true)
+      give(() => true)
 
       // Rows in order while they fit; one that does not is cut at its last line.
-      // A section with rows left spends its last line on "+N more".
+      // While rows that count are left, the last line is kept for "+N more".
       const lay = (part: Section, budget: number) => {
         const out: { row: Row; lines?: number }[] = []
         let used = 0
         for (let i = 0; i < part.rows.length; i++) {
           const row = part.rows[i]!
-          const room = budget - used - (i < part.rows.length - 1 ? 1 : 0)
+          const isLater = part.rows.slice(i + 1).some(one => one.isFiller !== true)
+          const room = budget - used - (isLater ? 1 : 0)
           if (room <= 0) break
           const need = lines(row)
           if (need <= room) {
             out.push({ row })
             used += need
+          } else if (row.isFiller === true) {
+            break
           } else {
             out.push({ row, lines: room })
             used += room
@@ -1315,7 +1498,8 @@ export const register: Register = on => {
           {shown.map((part, i) => {
             const count = take[i] ?? 0
             const visible = lay(part, count)
-            const hidden = part.rows.length - visible.length
+            const seen = new Set(visible.map(one => one.row.key))
+            const hidden = part.rows.filter(row => row.isFiller !== true && !seen.has(row.key)).length
 
             return (
               <Box flexDirection="column">

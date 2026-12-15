@@ -40,6 +40,7 @@ declare module 'claude-code' {
     'chat-pins': {
       links: Shaped<PinnedLink[]>
       todos: Shaped<Todo[]>
+      todoShorts: Shaped<Record<string, string>>
       title: Shaped<ChatTitle>
       compaction: Shaped<Compaction>
       reminders: Shaped<Reminder[]>
