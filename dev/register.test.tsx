@@ -509,14 +509,14 @@ test('/todos adds, moves, edits, marks, removes; short changes the pane alone', 
   })
   const run = async (args: string) => (await $.command.run({ command: 'todos', args } as never)).text
 
-  expect(await run('list')).toContain(`1. ▶ Shipping\n2. ○ ${long}\n3. ✓ Write it`)
-  expect(await run('add Tag a release')).toBe(`1. ▶ Shipping\n2. ○ ${long}\n3. ○ Tag a release\n4. ✓ Write it`)
-  expect(await run('mv 3 2')).toBe(`1. ▶ Shipping\n2. ○ Tag a release\n3. ○ ${long}\n4. ✓ Write it`)
-  expect(await run('done 1')).toBe(`1. ○ Tag a release\n2. ○ ${long}\n3. ✓ Ship\n4. ✓ Write it`)
-  expect(await run('edit 3 Ship it')).toBe(`1. ○ Tag a release\n2. ○ ${long}\n3. ✓ Ship it\n4. ✓ Write it`)
-  expect(await run('start 2')).toBe(`1. ▶ ${long}\n2. ○ Tag a release\n3. ✓ Ship it\n4. ✓ Write it`)
-  expect(await run('rm 4')).toBe(`1. ▶ ${long}\n2. ○ Tag a release\n3. ✓ Ship it`)
-  expect(await run('short')).toContain('1. ▶ Check the pane')
+  expect(await run('list')).toContain(`1. ✓ Write it\n2. ▶ Shipping\n3. ○ ${long}`)
+  expect(await run('add Tag a release')).toBe(`1. ✓ Write it\n2. ▶ Shipping\n3. ○ ${long}\n4. ○ Tag a release`)
+  expect(await run('mv 4 3')).toBe(`1. ✓ Write it\n2. ▶ Shipping\n3. ○ Tag a release\n4. ○ ${long}`)
+  expect(await run('done 2')).toBe(`1. ✓ Write it\n2. ✓ Ship\n3. ○ Tag a release\n4. ○ ${long}`)
+  expect(await run('edit 2 Ship it')).toBe(`1. ✓ Write it\n2. ✓ Ship it\n3. ○ Tag a release\n4. ○ ${long}`)
+  expect(await run('start 4')).toBe(`1. ✓ Write it\n2. ✓ Ship it\n3. ▶ ${long}\n4. ○ Tag a release`)
+  expect(await run('rm 1')).toBe(`1. ✓ Ship it\n2. ▶ ${long}\n3. ○ Tag a release`)
+  expect(await run('short')).toContain('2. ▶ Check the pane')
   expect(await run('rm 9')).toBe('No todo 9: there are 3.')
 
   // Shortened in the pane; the list itself keeps the words, so Claude writing
@@ -638,17 +638,17 @@ test('a pane 9 rows high fits every column into its rows', async ($, on) => {
   // Links: header, 6 rows, "+24 more" = 8 rows under the one-row head.
   expect((await ui.findAll({ type: 'Link' })).length).toBe(6)
   expect(texts).toContain('+24 more')
-  // Todos: the one under way first, then the open one, then the done one.
+  // Todos as they go: the done one, the one under way, then the open one.
   const two = texts.indexOf('▶ Doing two')
   expect(two).toBeGreaterThan(-1)
+  expect(texts.indexOf('✓ One')).toBeLessThan(two)
   expect(two).toBeLessThan(texts.indexOf('○ Three'))
-  expect(texts.indexOf('○ Three')).toBeLessThan(texts.indexOf('✓ One'))
   // The head is one row: the context meter shares it with the title.
   expect(texts.filter(text => /context/.test(text)).length).toBe(1)
   await ui.unmount()
 })
 
-test('todos show whole: under way on top, next under it, done only in lines left over', async ($, on) => {
+test('todos show whole: done, under way, next; done ones only in lines left over, oldest out first', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -681,13 +681,22 @@ test('todos show whole: under way on top, next under it, done only in lines left
   expect(texts.some(text => /Done/.test(text))).toBe(false)
   await small.unmount()
 
-  // With room, the done ones fill the lines under the open ones.
+  // With room, the done ones stand above the one under way, in their order.
   const big = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120, scroll: { bodyRows: 20 } } as never })
   const all = (await big.findAll({ type: 'Text' })).map(one => one.text)
-  expect(all.indexOf('○ Next D')).toBeLessThan(all.indexOf('✓ Done one'))
-  expect(all).toContain('✓ Done two')
+  const under = all.findIndex(text => text.startsWith('▶ Переписываю'))
+  expect(all.indexOf('✓ Done one')).toBeLessThan(all.indexOf('✓ Done two'))
+  expect(all.indexOf('✓ Done two')).toBeLessThan(under)
+  expect(under).toBeLessThan(all.indexOf('○ Next D'))
   expect(all.some(text => /more/.test(text))).toBe(false)
   await big.unmount()
+
+  // One line to spare: the latest done one shows, the older one does not.
+  const mid = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120, scroll: { bodyRows: 9 } } as never })
+  const some = (await mid.findAll({ type: 'Text' })).map(one => one.text)
+  expect(some).toContain('✓ Done two')
+  expect(some).not.toContain('✓ Done one')
+  await mid.unmount()
 })
 
 test('a todo list all done still shows, as one row', async ($, on) => {

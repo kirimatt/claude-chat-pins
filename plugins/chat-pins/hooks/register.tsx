@@ -507,9 +507,10 @@ async function pinCommand(
 const TODO_HELP =
   '/todos: list · add <text> · rm N · mv N M · edit N <text> · start N · done N · undo N · ' +
   'short [N]: Claude shortens todo N, or every long one, in the pane only · full [N]: show it whole again'
-const TODO_ORDER: Record<TodoStatus, number> = { in_progress: 0, pending: 1, completed: 2 }
+const TODO_ORDER: Record<TodoStatus, number> = { completed: 0, in_progress: 1, pending: 2 }
 
-// The todos in the pane's order: under way, next, done. Numbers are these.
+// The todos in the pane's order, as they go: done, under way, next. Numbers
+// are these.
 function inPaneOrder(list: Todo[]): Todo[] {
   return [...list].sort((a, b) => TODO_ORDER[a.status] - TODO_ORDER[b.status])
 }
@@ -1374,8 +1375,8 @@ export const register: Register = on => {
       list.length > 0 && done === list.length
         ? []
         : inPaneOrder(list)
-            // Whole, as pins are: what runs on top, what comes next under it;
-            // done ones only in lines left over.
+            // Whole, as pins are, as they go: done, under way, next. The done
+            // ones only in lines left over, the latest nearest the one under way.
             .map(one => ({
               ...wrapped(
                 `todo-${one.id}`,
@@ -1469,28 +1470,45 @@ export const register: Register = on => {
 
       // Rows in order while they fit; one that does not is cut at its last line.
       // While rows that count are left, the last line is kept for "+N more".
+      // Fillers stand where they are in the list (done todos above the one
+      // under way) but get only the lines left: those nearest the rows that
+      // count first, so the oldest go out of sight first.
       const lay = (part: Section, budget: number) => {
+        const rows = part.rows.filter(row => row.isFiller !== true)
         const out: { row: Row; lines?: number }[] = []
         let used = 0
-        for (let i = 0; i < part.rows.length; i++) {
-          const row = part.rows[i]!
-          const isLater = part.rows.slice(i + 1).some(one => one.isFiller !== true)
-          const room = budget - used - (isLater ? 1 : 0)
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]!
+          const room = budget - used - (i < rows.length - 1 ? 1 : 0)
           if (room <= 0) break
           const need = lines(row)
           if (need <= room) {
             out.push({ row })
             used += need
-          } else if (row.isFiller === true) {
-            break
           } else {
             out.push({ row, lines: room })
             used += room
             break
           }
         }
+        let left = budget - used - (out.length < rows.length ? 1 : 0)
+        const first = part.rows.findIndex(row => row.isFiller !== true)
+        const before = first === -1 ? part.rows : part.rows.slice(0, first)
+        const after = first === -1 ? [] : part.rows.slice(first).filter(row => row.isFiller === true)
+        const above: { row: Row; lines?: number }[] = []
+        for (const row of [...before].reverse()) {
+          if (lines(row) > left) break
+          above.unshift({ row })
+          left -= lines(row)
+        }
+        const below: { row: Row; lines?: number }[] = []
+        for (const row of after) {
+          if (lines(row) > left) break
+          below.push({ row })
+          left -= lines(row)
+        }
 
-        return out
+        return [...above, ...out, ...below]
       }
 
       return (
