@@ -152,8 +152,37 @@ test('links are pinned at the top of the pane, newest first', async ($, on) => {
   expect(texts[linksAt]).toContain('2')
 
   const hrefs = (await ui.findAll({ type: 'Link' })).map(one => one.props.href)
-  expect(hrefs).toEqual(['https://new.example.com/b', 'https://old.example.com/a'])
+  expect(hrefs).toEqual(['https://old.example.com/a', 'https://new.example.com/b'])
   await ui.unmount()
+})
+
+test('each link once: one named again moves to the top, whatever its spelling', async ($, on) => {
+  engine(on)
+  on('command.run', () => ({ text: '' }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const say = (uuid: string, text: string) =>
+    $.session.append({
+      uuid,
+      door: 'response',
+      origin: { kind: 'model' },
+      message: { type: 'assistant', role: 'assistant', content: [{ type: 'text', text }] },
+    } as never)
+  await say('1', 'https://github.com/Kirimatt/claude-chat-pins и https://a.example.com/x')
+  await say('2', 'https://b.example.com/y')
+  await say('3', 'снова https://github.com/kirimatt/claude-chat-pins/ и http://www.a.example.com/x')
+
+  const run = async (args: string) => (await $.command.run({ command: 'links', args } as never)).text
+  expect(await run('')).toBe(
+    '3 links, newest first\n1. http://www.a.example.com/x\n2. https://github.com/kirimatt/claude-chat-pins/\n3. https://b.example.com/y',
+  )
+
+  // A cleared link stays out on a reload, and comes back when named anew.
+  await $.command.run({ command: 'chat-pins', args: 'clear' } as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(await run('')).toBe('No links yet.')
+  await say('4', 'https://B.example.com/y')
+  expect(await run('')).toBe('1 links, newest first\n1. https://B.example.com/y')
 })
 
 test('a chat under way: its links are pinned and it is named after its first prompt', async ($, on) => {

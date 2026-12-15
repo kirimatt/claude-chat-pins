@@ -1,7 +1,7 @@
 {
   "name": "chat-pins",
   "displayName": "Chat Pins",
-  "version": "0.2.0",
+  "version":"0.2.1",
   "description": "Side pane for Claude Code: the chat's name, context fill, compaction indicator, pinned decisions, every link from the chat, the todo list, the plan file and reminders with a chime",
   "author": {
     "name": "Kirimatt",

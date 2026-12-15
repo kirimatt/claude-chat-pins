@@ -4,7 +4,7 @@ A [Claude Code](https://code.claude.com) mod that keeps what you lose in a long 
 
 - **Pinned decisions on top.** Say "pin this" / "закрепи" and Claude pins a one-line decision through the mod's `pin` tool, or pin it yourself with `/pins add <text>`. Each pin is shown whole, wrapped over as many lines as it takes, while the rows last; then `+N more`. `/pins` moves, edits and removes them, and `/pins short` has Claude shorten the long ones. Pins are kept with the conversation, and every compaction is told to keep them word for word in its summary.
 - **Context fill.** `context ▰▰▰▰▰▰▰▱▱▱ 73%` in the pane head and above the prompt, yellow from 65%, red from 85%, so you see a compaction coming.
-- **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Links already in the chat are picked up when the mod loads or the chat is resumed. `/links` prints them all, newest first, and `/links hosts` grouped by host, with the pane's numbers.
+- **Links pinned on top.** Every link from your prompts and Claude's replies, newest first (`›` yours, `‹` Claude's). Each link is listed once: named again, it moves to the top. Addresses that differ only in `http`/`https`, `www.`, a trailing slash or letter case count as one link. Links already in the chat are picked up when the mod loads or the chat is resumed. `/links` prints them all, newest first, and `/links hosts` grouped by host, with the pane's numbers.
 - **Chat title, always visible.** In the pane and in one row above the prompt, so it shows even when the terminal is too narrow for a pane. The title is the name Claude Code gives the session, as `/resume` lists it: yours from `/rename`, else its own. Until there is one, it is the chat's first prompt.
 - **Compaction indicator.** `⟳ compacting…` in the pane, the row above the prompt and the status line while the conversation is being compacted, then `compacted HH:MM`, the time of the last compaction.
 - **The whole todo list.** Every item from Claude Code's own todo tools (`TodoWrite` or the Task tools), with `✓` done, `▶` in progress, `○` pending. Where a session has neither, the mod gives Claude a `todos` tool of its own that writes the same list.
@@ -50,7 +50,7 @@ Needs Claude Code 2.1.289 or newer: mods are in early access.
 | `/chat-pins plan` | Says which plan file is shown |
 | `/chat-pins plan <path>` | Shows that file as the plan, relative to the project root or absolute |
 | `/chat-pins plan auto` / `off` | Finds `PLAN.md` / `TODO.md` again, or hides the plan |
-| `/chat-pins clear` | Unpins all links; they stay unpinned after a reload |
+| `/chat-pins clear` | Unpins all links; they stay unpinned after a reload, and one comes back when named again |
 | `/chat-pins done` | Removes reminders that have already rung |
 
 ## Notes

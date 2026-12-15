@@ -247,23 +247,43 @@ async function saveReminders(
   return list
 }
 
-// Adds links in the order given, oldest first, leaving out those pinned
-// already and those the person cleared.
-async function pin($: Engine, found: PinnedLink[]): Promise<void> {
+// Two addresses are one link when they differ only in scheme, `www.`, a
+// trailing slash or letter case.
+function linkKey(url: string): string {
+  return url
+    .replace(/^https?:\/\/(www\.)?/i, '')
+    .replace(/\/+(?=[?#]|$)/, '')
+    .toLowerCase()
+}
+
+// Each link once, where it was last named: a later one moves an earlier one
+// of the same address to the newest place, in its latest spelling.
+function unique(list: PinnedLink[]): PinnedLink[] {
+  const last = new Map<string, number>()
+  list.forEach((one, i) => last.set(linkKey(one.url), i))
+
+  return list.filter((one, i) => last.get(linkKey(one.url)) === i)
+}
+
+// Adds links in the order given, oldest first; a link named again moves to
+// the top. Links the person cleared stay out when the history is read again
+// (`isReplay`); named anew, one comes back.
+async function pin($: Engine, found: PinnedLink[], isReplay = false): Promise<void> {
   if (found.length === 0) return
 
-  const gone = new Set(await read($, cleared))
-  await update(
-    $,
-    links,
-    list => {
-      const have = new Set(list.map(one => one.url))
-      const fresh = found.filter(one => !have.has(one.url) && !gone.has(one.url))
-
-      return fresh.length === 0 ? list : [...list, ...fresh].slice(-MAX_LINKS)
-    },
-    { lasts: 'transcript' },
-  )
+  const gone = new Set((await read($, cleared)).map(linkKey))
+  const fresh = isReplay ? found.filter(one => !gone.has(linkKey(one.url))) : found
+  await update($, links, list => unique([...list, ...fresh]).slice(-MAX_LINKS), {
+    lasts: 'transcript',
+  })
+  if (!isReplay) {
+    const back = new Set(found.map(one => linkKey(one.url)))
+    if ([...gone].some(key => back.has(key))) {
+      await update($, cleared, list => list.filter(url => !back.has(linkKey(url))), {
+        lasts: 'transcript',
+      })
+    }
+  }
 }
 
 // The name Claude Code itself gives the session, as `/resume` lists it: the one
@@ -681,7 +701,7 @@ export const register: Register = on => {
           found.push({ url, from: one.role === 'user' ? 'user' : 'claude', at })
         }
       }
-      await pin($, found)
+      await pin($, found, true)
 
       const first = past.find(one => one.role === 'user' && isPrompt(one.text ?? ''))
       if (first) {
